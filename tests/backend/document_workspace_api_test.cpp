@@ -423,6 +423,33 @@ int main() {
         assert(rev2_json["revision_number"] == 2);
         assert(rev2_json["content"] == "# Intro\nCollaborative Live Edit");
         std::cout << "  - GET /api/v1/documents/{id}/revisions/{rev} returned revision snapshots.\n";
+
+        // 2.5d GET /api/v1/documents/{id}/revisions for binary files (e.g. PDF/PNG with no history)
+        // Must return empty array without failing with invalid byte sequence UTF-8 error
+        {
+            std::string binary_data = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\xff\xfe\xfd";
+            std::string bin_path = "assets/sample_diagram.png";
+            storage->write_file(bin_path, binary_data);
+
+            std::string bin_doc_id;
+            {
+                pqxx::work wtx(conn_res->get());
+                auto r = wtx.exec_params(
+                    "INSERT INTO documents (fs_path, title, owner_user_id) VALUES ($1, 'Sample PNG', $2::uuid) "
+                    "ON CONFLICT (fs_path) DO UPDATE SET updated_at = NOW() RETURNING id::text;",
+                    bin_path, user_id
+                );
+                bin_doc_id = r[0][0].c_str();
+                wtx.commit();
+            }
+
+            auto bin_revs_resp = http_curl("GET", base_url + "/api/v1/documents/" + bin_doc_id + "/revisions", auth_header);
+            assert(bin_revs_resp.status_code == 200);
+            auto bin_revs_json = nlohmann::json::parse(bin_revs_resp.body);
+            assert(bin_revs_json.is_array());
+            assert(bin_revs_json.empty());
+            std::cout << "  - GET /api/v1/documents/{id}/revisions for binary file returns empty list gracefully.\n";
+        }
     }
 
     // 2.6 PATCH /api/v1/documents/{id}/move

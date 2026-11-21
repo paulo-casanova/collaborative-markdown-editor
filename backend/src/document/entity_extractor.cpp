@@ -4,6 +4,7 @@
  */
 
 #include "cme/document/entity_extractor.hpp"
+#include "cme/common.hpp"
 #include "cme/auth/crypto_utils.hpp"
 #include <sstream>
 #include <regex>
@@ -16,33 +17,7 @@ namespace cme::document {
 
 namespace {
 
-bool is_valid_utf8(std::string_view sv) {
-    size_t i = 0;
-    const size_t len = sv.size();
-    while (i < len) {
-        unsigned char c = static_cast<unsigned char>(sv[i]);
-        if (c <= 0x7F) {
-            i++;
-        } else if ((c & 0xE0) == 0xC0) {
-            if (i + 1 >= len || (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80) return false;
-            i += 2;
-        } else if ((c & 0xF0) == 0xE0) {
-            if (i + 2 >= len ||
-                (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80 ||
-                (static_cast<unsigned char>(sv[i + 2]) & 0xC0) != 0x80) return false;
-            i += 3;
-        } else if ((c & 0xF8) == 0xF0) {
-            if (i + 3 >= len ||
-                (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80 ||
-                (static_cast<unsigned char>(sv[i + 2]) & 0xC0) != 0x80 ||
-                (static_cast<unsigned char>(sv[i + 3]) & 0xC0) != 0x80) return false;
-            i += 4;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
+using cme::is_valid_utf8;
 
 std::optional<ExtractedLink> parse_wikilink_target(std::string_view inner, bool is_embed, size_t line_num) {
     if (!is_valid_utf8(inner)) return std::nullopt;

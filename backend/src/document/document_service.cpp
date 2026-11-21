@@ -188,6 +188,65 @@ std::string to_lower_string(std::string_view s) {
     return res;
 }
 
+bool is_binary_document(const DocumentRecord& doc) {
+    if (doc.is_bundle) return false;
+    std::string lower_path = to_lower_string(doc.path);
+    // Check known binary extensions (e.g. PDF, images, media, archives, office docs)
+    if (lower_path.ends_with(".pdf") ||
+        lower_path.ends_with(".png") ||
+        lower_path.ends_with(".jpg") ||
+        lower_path.ends_with(".jpeg") ||
+        lower_path.ends_with(".gif") ||
+        lower_path.ends_with(".webp") ||
+        lower_path.ends_with(".ico") ||
+        lower_path.ends_with(".bmp") ||
+        lower_path.ends_with(".tiff") ||
+        lower_path.ends_with(".tif") ||
+        lower_path.ends_with(".zip") ||
+        lower_path.ends_with(".tar") ||
+        lower_path.ends_with(".gz") ||
+        lower_path.ends_with(".tgz") ||
+        lower_path.ends_with(".bz2") ||
+        lower_path.ends_with(".xz") ||
+        lower_path.ends_with(".7z") ||
+        lower_path.ends_with(".rar") ||
+        lower_path.ends_with(".mp4") ||
+        lower_path.ends_with(".webm") ||
+        lower_path.ends_with(".mp3") ||
+        lower_path.ends_with(".wav") ||
+        lower_path.ends_with(".ogg") ||
+        lower_path.ends_with(".flac") ||
+        lower_path.ends_with(".avi") ||
+        lower_path.ends_with(".mov") ||
+        lower_path.ends_with(".mkv") ||
+        lower_path.ends_with(".bin") ||
+        lower_path.ends_with(".exe") ||
+        lower_path.ends_with(".dll") ||
+        lower_path.ends_with(".so") ||
+        lower_path.ends_with(".dylib") ||
+        lower_path.ends_with(".iso") ||
+        lower_path.ends_with(".doc") ||
+        lower_path.ends_with(".docx") ||
+        lower_path.ends_with(".xls") ||
+        lower_path.ends_with(".xlsx") ||
+        lower_path.ends_with(".ppt") ||
+        lower_path.ends_with(".pptx") ||
+        lower_path.ends_with(".woff") ||
+        lower_path.ends_with(".woff2") ||
+        lower_path.ends_with(".ttf") ||
+        lower_path.ends_with(".otf") ||
+        lower_path.ends_with(".eot")) {
+        return true;
+    }
+
+    // Check if content has null bytes or is not valid UTF-8
+    if (doc.content.find('\0') != std::string::npos || !is_valid_utf8(doc.content)) {
+        return true;
+    }
+
+    return false;
+}
+
 size_t levenshtein_distance(std::string_view s1, std::string_view s2) {
     const size_t m = s1.size();
     const size_t n = s2.size();
@@ -4035,6 +4094,9 @@ Result<DocumentRevision> DocumentService::record_revision(
     const nlohmann::json& metadata
 ) {
     if (!db_pool_) return std::unexpected(ErrorCode::DatabaseError);
+    if (!is_valid_utf8(content) || content.find('\0') != std::string::npos) {
+        return std::unexpected(ErrorCode::InvalidArgument);
+    }
     auto conn_res = db_pool_->acquire();
     if (!conn_res.has_value()) return std::unexpected(conn_res.error());
 
@@ -4138,6 +4200,13 @@ Result<std::vector<DocumentRevision>> DocumentService::list_revisions(
         );
 
         if (rows.empty()) {
+            // Check if document is a binary file (e.g. PDF, PNG, etc.) or non-UTF-8.
+            // A PDF or binary file is not text and cannot be stored in document_revisions.
+            // For files with no text revision history, return empty revision list.
+            if (is_binary_document(*doc_res)) {
+                return std::vector<DocumentRevision>{};
+            }
+
             // Seed revision 1 from existing document
             std::string author = user.display_name.empty() ? user.username : user.display_name;
             if (author.empty()) author = "Author";

@@ -74,4 +74,45 @@ using Result = std::expected<T, ErrorCode>;
     return true;
 }
 
+/**
+ * @brief Validates whether a given byte sequence is valid UTF-8.
+ * @param sv The string view / byte sequence to validate.
+ * @return True if strictly formatted as valid UTF-8, false otherwise.
+ */
+[[nodiscard]] constexpr bool is_valid_utf8(std::string_view sv) noexcept {
+    size_t i = 0;
+    const size_t len = sv.size();
+    while (i < len) {
+        unsigned char c = static_cast<unsigned char>(sv[i]);
+        if (c <= 0x7F) {
+            i++;
+        } else if ((c & 0xE0) == 0xC0) {
+            if (c < 0xC2) return false;
+            if (i + 1 >= len || (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80) return false;
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            if (i + 2 >= len ||
+                (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80 ||
+                (static_cast<unsigned char>(sv[i + 2]) & 0xC0) != 0x80) return false;
+            unsigned char c1 = static_cast<unsigned char>(sv[i + 1]);
+            if (c == 0xE0 && c1 < 0xA0) return false;
+            if (c == 0xED && c1 >= 0xA0) return false;
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            if (i + 3 >= len ||
+                (static_cast<unsigned char>(sv[i + 1]) & 0xC0) != 0x80 ||
+                (static_cast<unsigned char>(sv[i + 2]) & 0xC0) != 0x80 ||
+                (static_cast<unsigned char>(sv[i + 3]) & 0xC0) != 0x80) return false;
+            unsigned char c1 = static_cast<unsigned char>(sv[i + 1]);
+            if (c == 0xF0 && c1 < 0x90) return false;
+            if (c == 0xF4 && c1 > 0x8F) return false;
+            if (c > 0xF4) return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace cme
