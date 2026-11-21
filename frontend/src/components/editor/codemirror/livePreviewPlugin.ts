@@ -124,6 +124,8 @@ export function buildLivePreviewDecorations(
 
   // Track replaced ranges to prevent overlapping replacement decorations
   const replacedRanges: { from: number; to: number }[] = [];
+  // Track multiline fenced code blocks (``` or ~~~) separately from inline code spans
+  const fencedBlockRanges: { from: number; to: number }[] = [];
   // Track fenced code blocks & inline code spans so math/links/formatting inside code are never parsed
   const codeOrFenceRanges: { from: number; to: number }[] = [];
   // Track active linked image ranges currently focused/being edited by cursor so inner tokens are not partially replaced
@@ -131,6 +133,10 @@ export function buildLivePreviewDecorations(
 
   const isOverlappingReplaced = (from: number, to: number) => {
     return replacedRanges.some((r) => Math.max(from, r.from) < Math.min(to, r.to));
+  };
+
+  const isInsideFencedBlock = (from: number, to: number) => {
+    return fencedBlockRanges.some((r) => Math.max(from, r.from) < Math.min(to, r.to));
   };
 
   const isInsideCodeOrFence = (from: number, to: number) => {
@@ -187,6 +193,7 @@ export function buildLivePreviewDecorations(
 
         if (endLineNum !== -1) {
           const code = codeLines.join('\n');
+          fencedBlockRanges.push({ from: blockStartFrom, to: blockEndTo });
           codeOrFenceRanges.push({ from: blockStartFrom, to: blockEndTo });
 
           const cursorInside = cursorTo >= blockStartFrom && cursorFrom <= blockEndTo;
@@ -353,7 +360,7 @@ export function buildLivePreviewDecorations(
       scanText.includes('|') &&
       tableScanIdx < lineCount &&
       !isOverlappingReplaced(scanLine.from, scanLine.to) &&
-      !isInsideCodeOrFence(scanLine.from, scanLine.to)
+      !isInsideFencedBlock(scanLine.from, scanLine.to)
     ) {
       const nextLine = doc.line(tableScanIdx + 1);
       const nextText = nextLine.text.trim();
@@ -449,8 +456,8 @@ export function buildLivePreviewDecorations(
     // If line is part of an already replaced block or fenced code block, skip line-level decorations
     if (isOverlappingReplaced(lineFrom, lineTo) || isInsideCodeOrFence(lineFrom, lineTo)) {
       // Wait: only skip if the whole line is inside a fenced block (not just an inline code span on the line)
-      const inFence = codeOrFenceRanges.some(
-        (r) => r.from <= lineFrom && r.to >= lineTo && (doc.lineAt(r.from).number !== doc.lineAt(r.to).number)
+      const inFence = fencedBlockRanges.some(
+        (r) => r.from <= lineFrom && r.to >= lineTo
       );
       if (isOverlappingReplaced(lineFrom, lineTo) || inFence) {
         olCounters.clear();

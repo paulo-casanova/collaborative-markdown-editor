@@ -821,6 +821,56 @@ Deep details.`;
         viewRo.destroy();
       }
     });
+
+    it('buildLivePreviewDecorations renders TableBlockWidget when table headers contain inline code backticks', () => {
+      const doc = [
+        '| `Header 1` | Header 2 |',
+        '| --- | --- |',
+        '| val 1 | val 2 |',
+      ].join('\n');
+      const state = EditorState.create({ doc });
+      const decos = buildLivePreviewDecorations(state);
+      const widgets: any[] = [];
+      decos.between(0, doc.length, (from, to, value) => {
+        if ((value as any).spec?.widget) {
+          widgets.push((value as any).spec.widget);
+        }
+      });
+      const tableWidgets = widgets.filter((w) => w.constructor?.name === 'TableBlockWidget');
+      expect(tableWidgets.length).toBe(1);
+    });
+
+    it('buildLivePreviewDecorations does not render TableBlockWidget when table is inside fenced code block', () => {
+      const doc = [
+        '```markdown',
+        '| Header 1 | Header 2 |',
+        '| --- | --- |',
+        '| val 1 | val 2 |',
+        '```',
+      ].join('\n');
+      // Unfocused: code block widget replaces block
+      const stateUnfocused = EditorState.create({ doc, selection: { anchor: 0 } });
+      const decosUnfocused = buildLivePreviewDecorations(stateUnfocused);
+      const widgetsUnfocused: any[] = [];
+      decosUnfocused.between(0, doc.length, (from, to, value) => {
+        if ((value as any).spec?.widget) {
+          widgetsUnfocused.push((value as any).spec.widget);
+        }
+      });
+      expect(widgetsUnfocused.filter((w) => w.constructor?.name === 'TableBlockWidget').length).toBe(0);
+
+      // Focused: inside code block, mono line decorations, still no TableBlockWidget
+      const cursorInside = doc.indexOf('Header 1');
+      const stateFocused = EditorState.create({ doc, selection: { anchor: cursorInside } });
+      const decosFocused = buildLivePreviewDecorations(stateFocused);
+      const widgetsFocused: any[] = [];
+      decosFocused.between(0, doc.length, (from, to, value) => {
+        if ((value as any).spec?.widget) {
+          widgetsFocused.push((value as any).spec.widget);
+        }
+      });
+      expect(widgetsFocused.filter((w) => w.constructor?.name === 'TableBlockWidget').length).toBe(0);
+    });
   });
 
   describe('Inline formatting in Headers, Table Headers, and Table of Contents', () => {
