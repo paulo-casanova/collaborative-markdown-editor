@@ -326,6 +326,7 @@ export interface ReviewComment {
   anchor_offset?: number;
   anchor_length?: number;
   quote?: string;
+  llm_model?: string | null;
   created_at: string;
 }
 
@@ -337,6 +338,7 @@ export interface ReviewSuggestion {
   original_text: string;
   suggested_text: string;
   status: 'pending' | 'accepted' | 'rejected';
+  llm_model?: string | null;
   created_at: string;
 }
 

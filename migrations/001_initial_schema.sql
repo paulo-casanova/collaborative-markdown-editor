@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS comments (
     content TEXT NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED', 'ARCHIVED')),
     anchor JSONB NOT NULL DEFAULT '{}'::jsonb,
+    llm_model VARCHAR(128),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
     original_text TEXT NOT NULL,
     suggested_text TEXT NOT NULL,
     anchor JSONB NOT NULL DEFAULT '{}'::jsonb,
+    llm_model VARCHAR(128),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     resolved_at TIMESTAMPTZ
 );

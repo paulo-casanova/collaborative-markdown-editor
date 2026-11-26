@@ -961,6 +961,163 @@ int main() {
     }
 
     // =========================================================================
+    // 8.8 Testing LLM Attribution for Comments, Replies, and Suggestions
+    // =========================================================================
+    std::cout << "\n[STEP 8.8] Testing LLM Attribution for Comments, Replies, and Suggestions...\n";
+    {
+        // 1. Create a root comment with llm_model
+        std::string llm_comment_id;
+        {
+            nlohmann::json body = {
+                {"content", "LLM review comment on architecture"},
+                {"llm_model", "gpt-4o"}
+            };
+            auto resp = http_curl(
+                "POST",
+                base_url + "/api/v1/documents/" + doc_id + "/comments",
+                {"Content-Type: application/json", "Authorization: Bearer " + alice_token},
+                body.dump()
+            );
+            assert(resp.status_code == 201);
+            auto j = nlohmann::json::parse(resp.body);
+            assert(j.contains("llm_model") && j["llm_model"] == "gpt-4o");
+            assert(j.contains("llm") && j["llm"] == "gpt-4o");
+            llm_comment_id = j["id"].get<std::string>();
+            std::cout << "  - Root comment with llm_model created.\n";
+        }
+
+        // 2. Create a root comment without llm_model (human user from UI)
+        std::string human_comment_id;
+        {
+            nlohmann::json body = {
+                {"content", "Human review comment from UI"}
+            };
+            auto resp = http_curl(
+                "POST",
+                base_url + "/api/v1/documents/" + doc_id + "/comments",
+                {"Content-Type: application/json", "Authorization: Bearer " + alice_token},
+                body.dump()
+            );
+            assert(resp.status_code == 201);
+            auto j = nlohmann::json::parse(resp.body);
+            assert(j.contains("llm_model") && j["llm_model"].is_null());
+            assert(j.contains("llm") && j["llm"].is_null());
+            human_comment_id = j["id"].get<std::string>();
+            std::cout << "  - Human root comment without llm_model created (null).\n";
+        }
+
+        // 3. Create a reply using "llm" property alias
+        {
+            nlohmann::json body = {
+                {"content", "LLM reply with suggested fix"},
+                {"llm", "claude-3-5-sonnet"}
+            };
+            auto resp = http_curl(
+                "POST",
+                base_url + "/api/v1/comments/" + llm_comment_id + "/replies",
+                {"Content-Type: application/json", "Authorization: Bearer " + bob_token},
+                body.dump()
+            );
+            assert(resp.status_code == 201);
+            auto j = nlohmann::json::parse(resp.body);
+            assert(j.contains("llm_model") && j["llm_model"] == "claude-3-5-sonnet");
+            assert(j.contains("llm") && j["llm"] == "claude-3-5-sonnet");
+            std::cout << "  - Comment reply with llm alias created.\n";
+        }
+
+        // 4. Create a suggestion with llm_model
+        std::string llm_sug_id;
+        {
+            nlohmann::json body = {
+                {"original_text", "concurrency"},
+                {"suggested_text", "parallelism"},
+                {"llm_model", "gemini-1.5-pro"}
+            };
+            auto resp = http_curl(
+                "POST",
+                base_url + "/api/v1/documents/" + doc_id + "/suggestions",
+                {"Content-Type: application/json", "Authorization: Bearer " + alice_token},
+                body.dump()
+            );
+            assert(resp.status_code == 201);
+            auto j = nlohmann::json::parse(resp.body);
+            assert(j.contains("llm_model") && j["llm_model"] == "gemini-1.5-pro");
+            assert(j.contains("llm") && j["llm"] == "gemini-1.5-pro");
+            llm_sug_id = j["id"].get<std::string>();
+            std::cout << "  - Suggestion with llm_model created.\n";
+        }
+
+        // 5. Create a suggestion without llm_model (human user)
+        {
+            nlohmann::json body = {
+                {"original_text", "foo"},
+                {"suggested_text", "bar"}
+            };
+            auto resp = http_curl(
+                "POST",
+                base_url + "/api/v1/documents/" + doc_id + "/suggestions",
+                {"Content-Type: application/json", "Authorization: Bearer " + alice_token},
+                body.dump()
+            );
+            assert(resp.status_code == 201);
+            auto j = nlohmann::json::parse(resp.body);
+            assert(j.contains("llm_model") && j["llm_model"].is_null());
+            assert(j.contains("llm") && j["llm"].is_null());
+            std::cout << "  - Human suggestion without llm_model created (null).\n";
+        }
+
+        // 6. Verify GET comments returns llm_model
+        {
+            auto resp = http_curl(
+                "GET",
+                base_url + "/api/v1/documents/" + doc_id + "/comments",
+                {"Authorization: Bearer " + alice_token}
+            );
+            assert(resp.status_code == 200);
+            auto comments = nlohmann::json::parse(resp.body);
+            bool found_llm = false;
+            bool found_human = false;
+            for (const auto& c : comments) {
+                if (c["id"] == llm_comment_id) {
+                    assert(c["llm_model"] == "gpt-4o");
+                    assert(!c["replies"].empty());
+                    assert(c["replies"][0]["llm_model"] == "claude-3-5-sonnet");
+                    found_llm = true;
+                }
+                if (c["id"] == human_comment_id) {
+                    assert(c["llm_model"].is_null());
+                    found_human = true;
+                }
+            }
+            assert(found_llm);
+            assert(found_human);
+            std::cout << "  - Verified GET /api/v1/documents/:id/comments preserves llm_model metadata.\n";
+        }
+
+        // 7. Verify GET suggestions returns llm_model
+        {
+            auto resp = http_curl(
+                "GET",
+                base_url + "/api/v1/documents/" + doc_id + "/suggestions",
+                {"Authorization: Bearer " + alice_token}
+            );
+            assert(resp.status_code == 200);
+            auto suggs = nlohmann::json::parse(resp.body);
+            bool found_llm_sug = false;
+            for (const auto& s : suggs) {
+                if (s["id"] == llm_sug_id) {
+                    assert(s["llm_model"] == "gemini-1.5-pro");
+                    found_llm_sug = true;
+                }
+            }
+            assert(found_llm_sug);
+            std::cout << "  - Verified GET /api/v1/documents/:id/suggestions preserves llm_model metadata.\n";
+        }
+
+        std::cout << "  [PASS] LLM attribution for comments, replies, and suggestions verified.\n";
+    }
+
+    // =========================================================================
     // 9. Teardown & Cleanup
     // =========================================================================
     std::cout << "\n[STEP 9] Terminating listener and server daemon...\n";

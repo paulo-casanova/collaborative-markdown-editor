@@ -135,7 +135,7 @@ Result<std::vector<CommentRecord>> ReviewService::list_comments(
         auto rows = tx.exec_params(
             "SELECT c.id::text, c.document_id::text, c.parent_id::text, c.author_id::text, "
             "       c.content, c.status, c.anchor::text, c.created_at::text, c.updated_at::text, "
-            "       u.username, u.display_name, u.avatar_color "
+            "       u.username, u.display_name, u.avatar_color, c.llm_model "
             "FROM comments c "
             "JOIN users u ON c.author_id = u.id "
             "WHERE c.document_id = $1::uuid AND c.status NOT IN ('ARCHIVED', 'DELETED') "
@@ -159,6 +159,10 @@ Result<std::vector<CommentRecord>> ReviewService::list_comments(
                 .anchor = parse_json_safe(row[6].as<std::string>()),
                 .created_at = row[7].as<std::string>(),
                 .updated_at = row[8].as<std::string>(),
+                .last_activity_at = "",
+                .is_acknowledged = false,
+                .acknowledged_at = std::nullopt,
+                .llm_model = row[12].is_null() ? std::nullopt : std::optional<std::string>(row[12].as<std::string>()),
                 .replies = {}
             };
 
@@ -199,7 +203,7 @@ Result<CommentRecord> ReviewService::get_comment(
             "SELECT c.id::text, c.document_id::text, c.parent_id::text, c.author_id::text, "
             "       c.content, c.status, c.anchor::text, c.created_at::text, c.updated_at::text, "
             "       u.username, u.display_name, u.avatar_color, "
-            "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, '') "
+            "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, ''), c.llm_model "
             "FROM comments c "
             "JOIN users u ON c.author_id = u.id "
             "JOIN documents d ON c.document_id = d.id "
@@ -231,6 +235,10 @@ Result<CommentRecord> ReviewService::get_comment(
             .anchor = parse_json_safe(row[6].as<std::string>()),
             .created_at = row[7].as<std::string>(),
             .updated_at = row[8].as<std::string>(),
+            .last_activity_at = "",
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = row[14].is_null() ? std::nullopt : std::optional<std::string>(row[14].as<std::string>()),
             .replies = {}
         };
 
@@ -239,7 +247,7 @@ Result<CommentRecord> ReviewService::get_comment(
             auto rep_rows = tx.exec_params(
                 "SELECT c.id::text, c.document_id::text, c.parent_id::text, c.author_id::text, "
                 "       c.content, c.status, c.anchor::text, c.created_at::text, c.updated_at::text, "
-                "       u.username, u.display_name, u.avatar_color "
+                "       u.username, u.display_name, u.avatar_color, c.llm_model "
                 "FROM comments c "
                 "JOIN users u ON c.author_id = u.id "
                 "WHERE c.parent_id = $1::uuid AND c.status NOT IN ('ARCHIVED', 'DELETED') "
@@ -262,6 +270,10 @@ Result<CommentRecord> ReviewService::get_comment(
                     .anchor = parse_json_safe(r[6].as<std::string>()),
                     .created_at = r[7].as<std::string>(),
                     .updated_at = r[8].as<std::string>(),
+                    .last_activity_at = "",
+                    .is_acknowledged = false,
+                    .acknowledged_at = std::nullopt,
+                    .llm_model = r[12].is_null() ? std::nullopt : std::optional<std::string>(r[12].as<std::string>()),
                     .replies = {}
                 });
             }
@@ -300,10 +312,11 @@ Result<CommentRecord> ReviewService::create_comment(
         pqxx::work tx(conn_res->get());
         std::string anchor_str = req.anchor.is_null() ? "{}" : req.anchor.dump();
         auto rows = tx.exec_params(
-            "INSERT INTO comments (document_id, author_id, content, anchor) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4::jsonb) "
+            "INSERT INTO comments (document_id, author_id, content, anchor, llm_model) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5) "
             "RETURNING id::text, created_at::text, updated_at::text;",
-            document_id, user.user_id, req.content, anchor_str
+            document_id, user.user_id, req.content, anchor_str,
+            req.llm_model.has_value() ? req.llm_model->c_str() : nullptr
         );
         tx.commit();
 
@@ -324,6 +337,10 @@ Result<CommentRecord> ReviewService::create_comment(
             .anchor = req.anchor,
             .created_at = rows[0][1].as<std::string>(),
             .updated_at = rows[0][2].as<std::string>(),
+            .last_activity_at = "",
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = req.llm_model,
             .replies = {}
         };
     } catch (const std::exception& e) {
@@ -335,7 +352,8 @@ Result<CommentRecord> ReviewService::create_comment(
 Result<CommentRecord> ReviewService::reply_comment(
     const std::string& comment_id,
     const auth::UserIdentity& user,
-    const std::string& content
+    const std::string& content,
+    const std::optional<std::string>& llm_model
 ) {
     if (content.empty()) {
         return std::unexpected(ErrorCode::InvalidArgument);
@@ -369,10 +387,11 @@ Result<CommentRecord> ReviewService::reply_comment(
     try {
         pqxx::work tx(conn_res->get());
         auto rows = tx.exec_params(
-            "INSERT INTO comments (document_id, parent_id, author_id, content) "
-            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4) "
+            "INSERT INTO comments (document_id, parent_id, author_id, content, llm_model) "
+            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5) "
             "RETURNING id::text, created_at::text, updated_at::text;",
-            doc_id, comment_id, user.user_id, content
+            doc_id, comment_id, user.user_id, content,
+            llm_model.has_value() ? llm_model->c_str() : nullptr
         );
         tx.commit();
 
@@ -393,6 +412,10 @@ Result<CommentRecord> ReviewService::reply_comment(
             .anchor = nlohmann::json::object(),
             .created_at = rows[0][1].as<std::string>(),
             .updated_at = rows[0][2].as<std::string>(),
+            .last_activity_at = "",
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = llm_model,
             .replies = {}
         };
     } catch (const std::exception& e) {
@@ -575,7 +598,7 @@ Result<CommentRecord> ReviewService::delete_comment(
             "SELECT c.id::text, c.document_id::text, c.parent_id::text, c.author_id::text, "
             "       c.content, c.status, c.anchor::text, c.created_at::text, c.updated_at::text, "
             "       u.username, u.display_name, u.avatar_color, "
-            "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, '') "
+            "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, ''), c.llm_model "
             "FROM comments c "
             "JOIN users u ON c.author_id = u.id "
             "JOIN documents d ON c.document_id = d.id "
@@ -623,6 +646,10 @@ Result<CommentRecord> ReviewService::delete_comment(
             .anchor = parse_json_safe(row[6].as<std::string>()),
             .created_at = row[7].as<std::string>(),
             .updated_at = row[8].as<std::string>(),
+            .last_activity_at = "",
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = row[14].is_null() ? std::nullopt : std::optional<std::string>(row[14].as<std::string>()),
             .replies = {}
         };
     } catch (const std::exception& e) {
@@ -649,7 +676,8 @@ Result<std::vector<CommentRecord>> ReviewService::list_participated_comments(
             "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, ''), "
             "       GREATEST(c.created_at, c.updated_at, COALESCE((SELECT MAX(r.created_at) FROM comments r WHERE r.parent_id = c.id), c.created_at))::text AS last_activity, "
             "       ack.acknowledged_at::text, "
-            "       (ack.acknowledged_at IS NOT NULL) AS is_ack "
+            "       (ack.acknowledged_at IS NOT NULL) AS is_ack, "
+            "       c.llm_model "
             "FROM comments c "
             "JOIN documents d ON c.document_id = d.id "
             "JOIN users u ON c.author_id = u.id "
@@ -702,6 +730,7 @@ Result<std::vector<CommentRecord>> ReviewService::list_participated_comments(
                 .last_activity_at = row[13].as<std::string>(),
                 .is_acknowledged = row[15].as<bool>(),
                 .acknowledged_at = row[14].is_null() ? std::nullopt : std::optional<std::string>(row[14].as<std::string>()),
+                .llm_model = row[16].is_null() ? std::nullopt : std::optional<std::string>(row[16].as<std::string>()),
                 .replies = {}
             });
         }
@@ -715,7 +744,7 @@ Result<std::vector<CommentRecord>> ReviewService::list_participated_comments(
             auto reply_rows = tx.exec(
                 "SELECT r.id::text, r.document_id::text, r.parent_id::text, r.author_id::text, "
                 "       r.content, r.status, r.anchor::text, r.created_at::text, r.updated_at::text, "
-                "       u.username, u.display_name, u.avatar_color "
+                "       u.username, u.display_name, u.avatar_color, r.llm_model "
                 "FROM comments r "
                 "JOIN users u ON r.author_id = u.id "
                 "WHERE r.parent_id IN (" + parent_in + ") "
@@ -746,6 +775,7 @@ Result<std::vector<CommentRecord>> ReviewService::list_participated_comments(
                     .last_activity_at = rrow[7].as<std::string>(),
                     .is_acknowledged = false,
                     .acknowledged_at = std::nullopt,
+                    .llm_model = rrow[12].is_null() ? std::nullopt : std::optional<std::string>(rrow[12].as<std::string>()),
                     .replies = {}
                 });
             }
@@ -880,7 +910,7 @@ Result<std::vector<SuggestionRecord>> ReviewService::list_suggestions(
                 "SELECT s.id::text, s.document_id::text, s.author_id::text, s.status, "
                 "       s.original_text, s.suggested_text, s.anchor::text, "
                 "       s.created_at::text, s.resolved_at::text, "
-                "       u.username, u.display_name, u.avatar_color "
+                "       u.username, u.display_name, u.avatar_color, s.llm_model "
                 "FROM suggestions s "
                 "JOIN users u ON s.author_id = u.id "
                 "WHERE s.document_id = $1::uuid AND s.status != 'ARCHIVED' "
@@ -892,7 +922,7 @@ Result<std::vector<SuggestionRecord>> ReviewService::list_suggestions(
                 "SELECT s.id::text, s.document_id::text, s.author_id::text, s.status, "
                 "       s.original_text, s.suggested_text, s.anchor::text, "
                 "       s.created_at::text, s.resolved_at::text, "
-                "       u.username, u.display_name, u.avatar_color "
+                "       u.username, u.display_name, u.avatar_color, s.llm_model "
                 "FROM suggestions s "
                 "JOIN users u ON s.author_id = u.id "
                 "WHERE s.document_id = $1::uuid AND s.status = $2 "
@@ -916,7 +946,10 @@ Result<std::vector<SuggestionRecord>> ReviewService::list_suggestions(
                 .suggested_text = row[5].as<std::string>(),
                 .anchor = parse_json_safe(row[6].as<std::string>()),
                 .created_at = row[7].as<std::string>(),
-                .resolved_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>())
+                .resolved_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>()),
+                .is_acknowledged = false,
+                .acknowledged_at = std::nullopt,
+                .llm_model = row[12].is_null() ? std::nullopt : std::optional<std::string>(row[12].as<std::string>())
             });
         }
     } catch (const std::exception& e) {
@@ -943,7 +976,7 @@ Result<SuggestionRecord> ReviewService::get_suggestion(
             "SELECT s.id::text, s.document_id::text, s.author_id::text, s.status, "
             "       s.original_text, s.suggested_text, s.anchor::text, "
             "       s.created_at::text, s.resolved_at::text, "
-            "       u.username, u.display_name, u.avatar_color "
+            "       u.username, u.display_name, u.avatar_color, s.llm_model "
             "FROM suggestions s "
             "JOIN users u ON s.author_id = u.id "
             "WHERE s.id = $1::uuid;",
@@ -967,7 +1000,10 @@ Result<SuggestionRecord> ReviewService::get_suggestion(
             .suggested_text = row[5].as<std::string>(),
             .anchor = parse_json_safe(row[6].as<std::string>()),
             .created_at = row[7].as<std::string>(),
-            .resolved_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>())
+            .resolved_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>()),
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = row[12].is_null() ? std::nullopt : std::optional<std::string>(row[12].as<std::string>())
         };
     } catch (...) {
         return std::unexpected(ErrorCode::DatabaseError);
@@ -998,10 +1034,11 @@ Result<SuggestionRecord> ReviewService::create_suggestion(
         pqxx::work tx(conn_res->get());
         std::string anchor_str = req.anchor.is_null() ? "{}" : req.anchor.dump();
         auto rows = tx.exec_params(
-            "INSERT INTO suggestions (document_id, author_id, original_text, suggested_text, anchor) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb) "
+            "INSERT INTO suggestions (document_id, author_id, original_text, suggested_text, anchor, llm_model) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6) "
             "RETURNING id::text, created_at::text;",
-            document_id, user.user_id, req.original_text, req.suggested_text, anchor_str
+            document_id, user.user_id, req.original_text, req.suggested_text, anchor_str,
+            req.llm_model.has_value() ? req.llm_model->c_str() : nullptr
         );
         tx.commit();
 
@@ -1021,7 +1058,10 @@ Result<SuggestionRecord> ReviewService::create_suggestion(
             .suggested_text = req.suggested_text,
             .anchor = req.anchor,
             .created_at = rows[0][1].as<std::string>(),
-            .resolved_at = std::nullopt
+            .resolved_at = std::nullopt,
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = req.llm_model
         };
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] ReviewService::create_suggestion failed: " << e.what() << "\n";
@@ -1047,7 +1087,7 @@ Result<SuggestionRecord> ReviewService::accept_suggestion(
         auto rows = tx.exec_params(
             "SELECT s.id::text, s.document_id::text, s.author_id::text, s.status, "
             "       s.original_text, s.suggested_text, s.anchor::text, "
-            "       s.created_at::text, u.username, u.display_name, u.avatar_color, d.fs_path "
+            "       s.created_at::text, u.username, u.display_name, u.avatar_color, d.fs_path, s.llm_model "
             "FROM suggestions s "
             "JOIN users u ON s.author_id = u.id "
             "JOIN documents d ON s.document_id = d.id "
@@ -1077,7 +1117,10 @@ Result<SuggestionRecord> ReviewService::accept_suggestion(
             .suggested_text = row[5].as<std::string>(),
             .anchor = parse_json_safe(row[6].as<std::string>()),
             .created_at = row[7].as<std::string>(),
-            .resolved_at = std::nullopt
+            .resolved_at = std::nullopt,
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = row[12].is_null() ? std::nullopt : std::optional<std::string>(row[12].as<std::string>())
         };
     } catch (...) {
         return std::unexpected(ErrorCode::DatabaseError);
@@ -1231,7 +1274,7 @@ Result<SuggestionRecord> ReviewService::reject_suggestion(
         auto rows = tx.exec_params(
             "SELECT s.id::text, s.document_id::text, s.author_id::text, s.status, "
             "       s.original_text, s.suggested_text, s.anchor::text, "
-            "       s.created_at::text, u.username, u.display_name, u.avatar_color "
+            "       s.created_at::text, u.username, u.display_name, u.avatar_color, s.llm_model "
             "FROM suggestions s "
             "JOIN users u ON s.author_id = u.id "
             "WHERE s.id = $1::uuid;",
@@ -1260,7 +1303,10 @@ Result<SuggestionRecord> ReviewService::reject_suggestion(
             .suggested_text = row[5].as<std::string>(),
             .anchor = parse_json_safe(row[6].as<std::string>()),
             .created_at = row[7].as<std::string>(),
-            .resolved_at = std::nullopt
+            .resolved_at = std::nullopt,
+            .is_acknowledged = false,
+            .acknowledged_at = std::nullopt,
+            .llm_model = row[11].is_null() ? std::nullopt : std::optional<std::string>(row[11].as<std::string>())
         };
     } catch (...) {
         return std::unexpected(ErrorCode::DatabaseError);
@@ -1357,7 +1403,8 @@ Result<std::vector<SuggestionRecord>> ReviewService::list_all_suggestions(
             "       u.username, u.display_name, u.avatar_color, "
             "       COALESCE(d.title, 'Untitled Document'), COALESCE(d.fs_path, ''), "
             "       ack.acknowledged_at::text, "
-            "       (ack.acknowledged_at IS NOT NULL) AS is_ack "
+            "       (ack.acknowledged_at IS NOT NULL) AS is_ack, "
+            "       s.llm_model "
             "FROM suggestions s "
             "JOIN documents d ON s.document_id = d.id "
             "JOIN users u ON s.author_id = u.id "
@@ -1401,7 +1448,8 @@ Result<std::vector<SuggestionRecord>> ReviewService::list_all_suggestions(
                 .created_at = row[7].as<std::string>(),
                 .resolved_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>()),
                 .is_acknowledged = row[15].as<bool>(),
-                .acknowledged_at = row[14].is_null() ? std::nullopt : std::optional<std::string>(row[14].as<std::string>())
+                .acknowledged_at = row[14].is_null() ? std::nullopt : std::optional<std::string>(row[14].as<std::string>()),
+                .llm_model = row[16].is_null() ? std::nullopt : std::optional<std::string>(row[16].as<std::string>())
             });
         }
     } catch (const std::exception& e) {

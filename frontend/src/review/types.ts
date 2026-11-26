@@ -85,6 +85,7 @@ export interface CommentRecord {
   last_activity_at?: string;
   is_acknowledged?: boolean;
   acknowledged_at?: string | null;
+  llm_model?: string | null;
   replies?: CommentRecord[];
 }
 
@@ -102,6 +103,7 @@ export interface SuggestionRecord {
   resolved_at?: string | null;
   is_acknowledged?: boolean;
   acknowledged_at?: string | null;
+  llm_model?: string | null;
 }
 
 export interface TaskRecord {

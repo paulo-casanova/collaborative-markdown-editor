@@ -60,6 +60,7 @@ struct CommentRecord {
     std::string last_activity_at{""};
     bool is_acknowledged{false};
     std::optional<std::string> acknowledged_at;
+    std::optional<std::string> llm_model;
     std::vector<CommentRecord> replies;
 
     [[nodiscard]] nlohmann::json to_json() const {
@@ -74,7 +75,9 @@ struct CommentRecord {
             {"created_at", created_at},
             {"updated_at", updated_at},
             {"is_acknowledged", is_acknowledged},
-            {"acknowledged_at", acknowledged_at.has_value() ? nlohmann::json(acknowledged_at.value()) : nlohmann::json(nullptr)}
+            {"acknowledged_at", acknowledged_at.has_value() ? nlohmann::json(acknowledged_at.value()) : nlohmann::json(nullptr)},
+            {"llm_model", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)},
+            {"llm", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)}
         };
         if (!document_title.empty()) j["document_title"] = document_title;
         if (!document_path.empty()) j["document_path"] = document_path;
@@ -100,6 +103,7 @@ struct CommentRecord {
 struct CreateCommentRequest {
     std::string content;
     nlohmann::json anchor = nlohmann::json::object();
+    std::optional<std::string> llm_model;
 };
 
 /**
@@ -120,6 +124,7 @@ struct SuggestionRecord {
     std::optional<std::string> resolved_at;
     bool is_acknowledged{false};
     std::optional<std::string> acknowledged_at;
+    std::optional<std::string> llm_model;
 
     [[nodiscard]] nlohmann::json to_json() const {
         nlohmann::json j = {
@@ -133,7 +138,9 @@ struct SuggestionRecord {
             {"created_at", created_at},
             {"resolved_at", resolved_at.has_value() ? nlohmann::json(resolved_at.value()) : nlohmann::json(nullptr)},
             {"is_acknowledged", is_acknowledged},
-            {"acknowledged_at", acknowledged_at.has_value() ? nlohmann::json(acknowledged_at.value()) : nlohmann::json(nullptr)}
+            {"acknowledged_at", acknowledged_at.has_value() ? nlohmann::json(acknowledged_at.value()) : nlohmann::json(nullptr)},
+            {"llm_model", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)},
+            {"llm", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)}
         };
         if (!document_title.empty()) j["document_title"] = document_title;
         if (!document_path.empty()) j["document_path"] = document_path;
@@ -148,6 +155,7 @@ struct CreateSuggestionRequest {
     std::string original_text;
     std::string suggested_text;
     nlohmann::json anchor = nlohmann::json::object();
+    std::optional<std::string> llm_model;
 };
 
 /**
@@ -232,7 +240,12 @@ public:
     Result<std::vector<CommentRecord>> list_comments(const std::string& document_id, const auth::UserIdentity& user);
     Result<CommentRecord> get_comment(const std::string& comment_id, const auth::UserIdentity& user);
     Result<CommentRecord> create_comment(const std::string& document_id, const auth::UserIdentity& user, const CreateCommentRequest& req);
-    Result<CommentRecord> reply_comment(const std::string& comment_id, const auth::UserIdentity& user, const std::string& content);
+    Result<CommentRecord> reply_comment(
+        const std::string& comment_id,
+        const auth::UserIdentity& user,
+        const std::string& content,
+        const std::optional<std::string>& llm_model = std::nullopt
+    );
     Result<CommentRecord> update_comment_content(const std::string& comment_id, const auth::UserIdentity& user, const std::string& content);
     Result<CommentRecord> update_comment_status(const std::string& comment_id, const auth::UserIdentity& user, const std::string& status);
     Result<CommentRecord> archive_comment(const std::string& comment_id, const auth::UserIdentity& user);

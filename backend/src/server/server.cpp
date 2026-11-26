@@ -4397,6 +4397,11 @@ Result<void> Server::start() {
                 if (j.contains("anchor") && j["anchor"].is_object()) {
                     req_data.anchor = j["anchor"];
                 }
+                if (j.contains("llm_model") && j["llm_model"].is_string()) {
+                    req_data.llm_model = j["llm_model"].get<std::string>();
+                } else if (j.contains("llm") && j["llm"].is_string()) {
+                    req_data.llm_model = j["llm"].get<std::string>();
+                }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
@@ -4438,14 +4443,20 @@ Result<void> Server::start() {
                 return;
             }
             std::string content;
+            std::optional<std::string> llm_model;
             try {
                 auto j = nlohmann::json::parse(*body);
                 content = j.value("content", "");
+                if (j.contains("llm_model") && j["llm_model"].is_string()) {
+                    llm_model = j["llm_model"].get<std::string>();
+                } else if (j.contains("llm") && j["llm"].is_string()) {
+                    llm_model = j["llm"].get<std::string>();
+                }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
             }
-            auto reply_res = review_service_->reply_comment(comment_id, *auth_res.value(), content);
+            auto reply_res = review_service_->reply_comment(comment_id, *auth_res.value(), content, llm_model);
             if (!reply_res.has_value()) {
                 if (reply_res.error() == ErrorCode::NotFound) {
                     send_json(res, "404 Not Found", {{"error", "Comment not found"}});
@@ -4680,6 +4691,11 @@ Result<void> Server::start() {
                 req_data.suggested_text = j.value("suggested_text", "");
                 if (j.contains("anchor") && j["anchor"].is_object()) {
                     req_data.anchor = j["anchor"];
+                }
+                if (j.contains("llm_model") && j["llm_model"].is_string()) {
+                    req_data.llm_model = j["llm_model"].get<std::string>();
+                } else if (j.contains("llm") && j["llm"].is_string()) {
+                    req_data.llm_model = j["llm"].get<std::string>();
                 }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
