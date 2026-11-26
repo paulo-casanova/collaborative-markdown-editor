@@ -429,6 +429,7 @@ Result<void> Server::start() {
     // 8.6 Initialize Dialog & Agent Service
     dialog_service_ = std::make_shared<dialog::DialogService>(db_pool_);
     agent_manager_ = std::make_shared<dialog::AgentManager>();
+    search_thread_pool_ = std::make_unique<ThreadPool>(std::max(1, config_.server.worker_threads));
 
     // 9. Configure uWebSockets App
     uWS::App app;
@@ -3472,6 +3473,7 @@ Result<void> Server::start() {
                 return;
             }
 
+            std::string req_origin = std::string(req->getHeader("origin"));
             std::string query = url_decode(req->getQuery("q"));
             std::string path_prefix = url_decode(req->getQuery("path"));
             std::string limit_str = std::string(req->getQuery("limit"));
@@ -3486,13 +3488,87 @@ Result<void> Server::start() {
             std::string title_only_str = std::string(req->getQuery("title_only"));
             bool title_only = (title_only_str == "true" || title_only_str == "1");
 
-            auto search_res = document_service_->search_documents(query, path_prefix, limit, *auth_res.value(), title_only);
-            if (!search_res.has_value()) {
-                send_json(res, "500 Internal Server Error", {{"error", "Search operation failed"}});
+            // Concurrency limit check
+            if (active_searches_.load(std::memory_order_relaxed) >= config_.server.max_concurrent_searches) {
+                send_json(res, "429 Too Many Requests", {
+                    {"error", "Too many concurrent searches. Please try again shortly."}
+                }, {}, req_origin);
                 return;
             }
 
-            send_json(res, "200 OK", {{"query", query}, {"title_only", title_only}, {"results", search_res.value()}});
+            active_searches_.fetch_add(1, std::memory_order_relaxed);
+
+            auto aborted = std::make_shared<std::atomic<bool>>(false);
+            res->onAborted([aborted]() {
+                aborted->store(true, std::memory_order_release);
+            });
+
+            auto* loop = static_cast<uWS::Loop*>(uws_loop_);
+            bool posted = search_thread_pool_ && search_thread_pool_->post([this, loop, res, aborted,
+                                                                           query = std::move(query),
+                                                                           path_prefix = std::move(path_prefix),
+                                                                           limit,
+                                                                           user = *auth_res.value(),
+                                                                           title_only,
+                                                                           req_origin = std::move(req_origin)]() mutable {
+                struct ActiveSearchGuard {
+                    std::atomic<size_t>& counter;
+                    ~ActiveSearchGuard() {
+                        counter.fetch_sub(1, std::memory_order_relaxed);
+                    }
+                } guard{active_searches_};
+
+                if (aborted->load(std::memory_order_acquire)) {
+                    return;
+                }
+
+                bool timed_out = false;
+                auto is_cancelled = [aborted]() {
+                    return aborted->load(std::memory_order_relaxed);
+                };
+
+                auto search_res = document_service_->search_documents(
+                    query,
+                    path_prefix,
+                    limit,
+                    user,
+                    title_only,
+                    std::chrono::milliseconds(config_.server.search_timeout_ms),
+                    &timed_out,
+                    is_cancelled
+                );
+
+                if (aborted->load(std::memory_order_acquire)) {
+                    return;
+                }
+
+                loop->defer([this, res, aborted, query = std::move(query), title_only,
+                             timed_out, search_res = std::move(search_res), req_origin = std::move(req_origin)]() {
+                    if (aborted->load(std::memory_order_acquire)) {
+                        return;
+                    }
+
+                    if (!search_res.has_value()) {
+                        send_json(res, "500 Internal Server Error", {{"error", "Search operation failed"}}, {}, req_origin);
+                        return;
+                    }
+
+                    nlohmann::json resp = {
+                        {"query", query},
+                        {"title_only", title_only},
+                        {"results", search_res.value()}
+                    };
+                    if (timed_out) {
+                        resp["timed_out"] = true;
+                    }
+                    send_json(res, "200 OK", resp, {}, req_origin);
+                });
+            });
+
+            if (!posted) {
+                active_searches_.fetch_sub(1, std::memory_order_relaxed);
+                send_json(res, "503 Service Unavailable", {{"error", "Server is shutting down"}}, {}, req_origin);
+            }
         } catch (const std::exception& e) {
             std::cerr << "[ERROR] /api/v1/search unhandled exception: " << e.what() << "\n";
             send_json(res, "500 Internal Server Error", {{"error", "Search operation failed"}});
@@ -6765,6 +6841,10 @@ void Server::stop() {
 
         // 2. Stop network listeners and close all client connections first
         // so no further connections, HTTP requests, or WebSocket edits can arrive.
+        if (search_thread_pool_) {
+            search_thread_pool_->stop();
+        }
+
         if (uws_loop_) {
             auto *loop = static_cast<uWS::Loop*>(uws_loop_);
             if (loop_thread_id_ != std::thread::id{} && std::this_thread::get_id() != loop_thread_id_) {

@@ -2871,19 +2871,88 @@ Result<nlohmann::json> DocumentService::search_documents(
     const std::string& path_prefix,
     size_t limit,
     const auth::UserIdentity& user,
-    bool title_only
+    bool title_only,
+    std::chrono::milliseconds timeout,
+    bool* timed_out,
+    std::function<bool()> is_cancelled
 ) {
     if (!db_pool_ || !storage_) {
         return std::unexpected(ErrorCode::DatabaseError);
+    }
+
+    if (timed_out) {
+        *timed_out = false;
     }
 
     if (query.empty()) {
         return nlohmann::json::array();
     }
 
-    auto conn_res = db_pool_->acquire();
-    if (!conn_res.has_value()) {
-        return std::unexpected(conn_res.error());
+    if (limit == 0) {
+        limit = 20;
+    }
+
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+
+    struct CandidateDoc {
+        std::string id;
+        std::string fs_path;
+        std::string title;
+        std::string updated_at;
+    };
+    std::vector<CandidateDoc> candidates;
+
+    {
+        auto conn_res = db_pool_->acquire();
+        if (!conn_res.has_value()) {
+            return std::unexpected(conn_res.error());
+        }
+
+        try {
+            pqxx::read_transaction tx(conn_res->get());
+
+            // Batch-load permissions once per search
+            auto eval_res = db::FastPermissionEvaluator::create(tx, user.user_id, user.is_system_admin);
+            if (!eval_res.has_value()) {
+                return std::unexpected(eval_res.error());
+            }
+            const auto& evaluator = *eval_res;
+
+            auto rows = tx.exec_params(
+                "SELECT id::text, fs_path, title, "
+                "       TO_CHAR(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
+                "       COALESCE(owner_user_id::text, ''), "
+                "       COALESCE(owner_team_id::text, '') "
+                "FROM documents "
+                "WHERE ($1 = '' OR starts_with(fs_path, $1)) "
+                "ORDER BY updated_at DESC;",
+                path_prefix
+            );
+
+            for (const auto& r : rows) {
+                std::string doc_id = r[0].as<std::string>();
+                std::string fs_path = r[1].as<std::string>();
+                std::string title = r[2].as<std::string>();
+                std::string updated_at = r[3].as<std::string>();
+                std::string owner_u = r[4].as<std::string>();
+                std::string owner_t = r[5].as<std::string>();
+
+                auto access = evaluator.evaluate_document(doc_id, fs_path, owner_u, owner_t);
+                if (access < db::AccessLevel::Read) {
+                    continue;
+                }
+
+                candidates.push_back(CandidateDoc{
+                    .id = std::move(doc_id),
+                    .fs_path = std::move(fs_path),
+                    .title = std::move(title),
+                    .updated_at = std::move(updated_at)
+                });
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "[ERROR] search_documents failed: " << e.what() << "\n";
+            return std::unexpected(ErrorCode::DatabaseError);
+        }
     }
 
     auto to_lower = [](std::string s) {
@@ -2892,108 +2961,94 @@ Result<nlohmann::json> DocumentService::search_documents(
     };
     std::string lq = to_lower(query);
 
-    try {
-        pqxx::read_transaction tx(conn_res->get());
-        auto rows = tx.exec_params(
-            "SELECT id, fs_path, title, "
-            "       TO_CHAR(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
-            "FROM documents "
-            "WHERE ($1 = '' OR starts_with(fs_path, $1)) "
-            "ORDER BY updated_at DESC;",
-            path_prefix
-        );
+    nlohmann::json results = nlohmann::json::array();
+    for (const auto& doc : candidates) {
+        if (is_cancelled && is_cancelled()) {
+            break;
+        }
 
-        nlohmann::json results = nlohmann::json::array();
-        for (const auto& r : rows) {
-            std::string doc_id = r[0].as<std::string>();
-            std::string fs_path = r[1].as<std::string>();
-            std::string title = r[2].as<std::string>();
-            std::string updated_at = r[3].as<std::string>();
-
-            auto access = check_access(user, doc_id, fs_path);
-            if (!access.has_value() || access.value() < db::AccessLevel::Read) {
-                continue;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            if (timed_out) {
+                *timed_out = true;
             }
+            break;
+        }
 
-            std::string ltitle = to_lower(title);
-            std::string snippet;
-            std::string match_type;
+        std::string ltitle = to_lower(doc.title);
+        std::string snippet;
+        std::string match_type;
 
-            if (ltitle.find(lq) != std::string::npos) {
-                match_type = "title";
-                snippet = "Matched title: " + title;
-            } else if (!title_only) {
-                std::string lpath = to_lower(fs_path);
-                if (lpath.find(lq) != std::string::npos) {
-                    match_type = "path";
-                    snippet = "Matched path: " + fs_path;
-                } else {
-                    auto raw_res = storage_->read_file(fs_path);
-                    if (raw_res.has_value()) {
-                        const auto& content = raw_res.value();
-                        std::string lcontent = to_lower(content);
-                        auto pos = lcontent.find(lq);
-                        if (pos != std::string::npos) {
-                            match_type = "content";
-                            size_t start = pos > 35 ? pos - 35 : 0;
-                            while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                                start--;
-                            }
-                            while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                                start++;
-                            }
-
-                            size_t end = std::min(content.size(), pos + lq.size() + 35);
-                            while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
-                                end++;
-                            }
-
-                            size_t back = end;
-                            while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
-                                back--;
-                            }
-                            if (back > start) {
-                                unsigned char lead = static_cast<unsigned char>(content[back - 1]);
-                                size_t needed = 0;
-                                if ((lead & 0xE0) == 0xC0) needed = 1;
-                                else if ((lead & 0xF0) == 0xE0) needed = 2;
-                                else if ((lead & 0xF8) == 0xF0) needed = 3;
-                                if (needed > 0 && (end - back) < needed) {
-                                    end = back - 1;
-                                }
-                            }
-
-                            std::string sub = content.substr(start, end - start);
-                            for (auto& ch : sub) {
-                                if (ch == '\n' || ch == '\r') ch = ' ';
-                            }
-                            snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
+        if (ltitle.find(lq) != std::string::npos) {
+            match_type = "title";
+            snippet = "Matched title: " + doc.title;
+        } else if (!title_only) {
+            std::string lpath = to_lower(doc.fs_path);
+            if (lpath.find(lq) != std::string::npos) {
+                match_type = "path";
+                snippet = "Matched path: " + doc.fs_path;
+            } else {
+                auto raw_res = storage_->read_file(doc.fs_path);
+                if (raw_res.has_value()) {
+                    const auto& content = raw_res.value();
+                    std::string lcontent = to_lower(content);
+                    auto pos = lcontent.find(lq);
+                    if (pos != std::string::npos) {
+                        match_type = "content";
+                        size_t start = pos > 35 ? pos - 35 : 0;
+                        while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                            start--;
                         }
+                        while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                            start++;
+                        }
+
+                        size_t end = std::min(content.size(), pos + lq.size() + 35);
+                        while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
+                            end++;
+                        }
+
+                        size_t back = end;
+                        while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
+                            back--;
+                        }
+                        if (back > start) {
+                            unsigned char lead = static_cast<unsigned char>(content[back - 1]);
+                            size_t needed = 0;
+                            if ((lead & 0xE0) == 0xC0) needed = 1;
+                            else if ((lead & 0xF0) == 0xE0) needed = 2;
+                            else if ((lead & 0xF8) == 0xF0) needed = 3;
+                            if (needed > 0 && (end - back) < needed) {
+                                end = back - 1;
+                            }
+                        }
+
+                        std::string sub = content.substr(start, end - start);
+                        for (auto& ch : sub) {
+                            if (ch == '\n' || ch == '\r') ch = ' ';
+                        }
+                        snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
                     }
                 }
             }
+        }
 
-            if (!match_type.empty()) {
-                bool is_bundle = storage_->is_bundle(fs_path).value_or(false);
-                results.push_back({
-                    {"id", doc_id},
-                    {"path", fs_path},
-                    {"title", title},
-                    {"snippet", snippet},
-                    {"match_type", match_type},
-                    {"updated_at", updated_at},
-                    {"is_bundle", is_bundle}
-                });
-                if (results.size() >= limit) {
-                    break;
-                }
+        if (!match_type.empty()) {
+            bool is_bundle = storage_->is_bundle(doc.fs_path).value_or(false);
+            results.push_back({
+                {"id", doc.id},
+                {"path", doc.fs_path},
+                {"title", doc.title},
+                {"snippet", snippet},
+                {"match_type", match_type},
+                {"updated_at", doc.updated_at},
+                {"is_bundle", is_bundle}
+            });
+            if (results.size() >= limit) {
+                break;
             }
         }
-        return results;
-    } catch (const std::exception& e) {
-        std::cerr << "[ERROR] search_documents failed: " << e.what() << "\n";
-        return std::unexpected(ErrorCode::DatabaseError);
     }
+    return results;
 }
 
 Result<nlohmann::json> DocumentService::list_trash(const auth::UserIdentity& user) {

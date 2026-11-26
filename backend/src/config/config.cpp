@@ -13,6 +13,8 @@ void apply_env_overrides(AppConfig& cfg) {
     if (const char* v = std::getenv("CME_SERVER_BIND")) cfg.server.bind = v;
     if (const char* v = std::getenv("CME_SERVER_PORT")) cfg.server.port = std::stoi(v);
     if (const char* v = std::getenv("CME_SERVER_KEEPALIVE_TIMEOUT_SECONDS")) cfg.server.keepalive_timeout_seconds = std::stoi(v);
+    if (const char* v = std::getenv("CME_SERVER_SEARCH_TIMEOUT_MS")) cfg.server.search_timeout_ms = std::stoi(v);
+    if (const char* v = std::getenv("CME_SERVER_MAX_CONCURRENT_SEARCHES")) cfg.server.max_concurrent_searches = std::stoul(v);
     if (const char* v = std::getenv("CME_SERVER_CORS_ALLOWED_ORIGINS")) {
         cfg.server.cors_allowed_origins.clear();
         std::string list_str(v);
@@ -133,6 +135,8 @@ void parse_yaml_node(const YAML::Node& root, AppConfig& cfg) {
         if (s["worker_threads"]) cfg.server.worker_threads = s["worker_threads"].as<int>();
         if (s["max_payload_bytes"]) cfg.server.max_payload_bytes = s["max_payload_bytes"].as<uint64_t>();
         if (s["keepalive_timeout_seconds"]) cfg.server.keepalive_timeout_seconds = s["keepalive_timeout_seconds"].as<int>();
+        if (s["search_timeout_ms"]) cfg.server.search_timeout_ms = s["search_timeout_ms"].as<int>();
+        if (s["max_concurrent_searches"]) cfg.server.max_concurrent_searches = s["max_concurrent_searches"].as<size_t>();
         if (s["cors_allowed_origins"]) {
             cfg.server.cors_allowed_origins.clear();
             if (s["cors_allowed_origins"].IsSequence()) {

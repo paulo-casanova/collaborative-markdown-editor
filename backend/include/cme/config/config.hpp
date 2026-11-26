@@ -23,6 +23,8 @@ struct ServerConfig {
     uint64_t max_payload_bytes{33554432}; // 32 MB
     int keepalive_timeout_seconds{120};   // WebSocket idle & keepalive ping timeout (0 or 8-960 seconds)
     std::vector<std::string> cors_allowed_origins{}; // Empty by default = CORS disabled
+    int search_timeout_ms{5000};          // Maximum search duration before timeout (ms)
+    size_t max_concurrent_searches{4};   // Maximum simultaneous running search queries
 };
 
 struct StorageMountConfig {

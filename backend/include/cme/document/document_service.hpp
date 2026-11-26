@@ -480,7 +480,10 @@ public:
         const std::string& path_prefix,
         size_t limit,
         const auth::UserIdentity& user,
-        bool title_only = false
+        bool title_only = false,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
+        bool* timed_out = nullptr,
+        std::function<bool()> is_cancelled = nullptr
     );
 
     /**

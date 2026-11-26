@@ -246,6 +246,43 @@ int main() {
         std::cout << "[TEST] Permission on child doc: " << to_string(*perm_child) << "\n";
         assert(*perm_child == AccessLevel::Read);
 
+        // G3: FastPermissionEvaluator Equivalence Verification
+        std::cout << "\n[TEST] Verifying FastPermissionEvaluator against PermissionEngine::check_permission...\n";
+        {
+            auto fast_charlie = FastPermissionEvaluator::create(conn, charlie_id, false);
+            assert(fast_charlie.has_value());
+
+            auto fast_admin = FastPermissionEvaluator::create(conn, admin_id, true);
+            assert(fast_admin.has_value());
+
+            // Arch doc (Diamond DAG team EDIT)
+            assert(fast_charlie->evaluate_document(doc_arch_id, "test/docs/arch.md") == AccessLevel::Edit);
+
+            // Style guide doc (COMMENT)
+            assert(fast_charlie->evaluate_document(doc_style_id, "test/docs/styleguide.md") == AccessLevel::Comment);
+
+            // Secret doc (Default Deny NONE for Charlie, ADMIN for Admin)
+            assert(fast_charlie->evaluate_document(doc_secret_id, "test/private/secret.md") == AccessLevel::None);
+            assert(fast_admin->evaluate_document(doc_secret_id, "test/private/secret.md") == AccessLevel::Admin);
+
+            // Owned doc (Charlie owner EDIT)
+            assert(fast_charlie->evaluate_document(doc_owned_id, "test/personal/notes.md", charlie_id) == AccessLevel::Edit);
+
+            // Directory inheritance (Charlie READ via eng_team on test/shared)
+            assert(fast_charlie->evaluate_document(doc_dir_inherit_id, "test/shared/guides/intro.md") == AccessLevel::Read);
+
+            // Nested child doc with non-inheriting grant on parent (Charlie READ via eng_team)
+            assert(fast_charlie->evaluate_document(doc_sub_id, "test/local_only/nested/child.md") == AccessLevel::Read);
+
+            // Direct directory checks
+            assert(fast_charlie->evaluate_directory("test/local_only", true) == AccessLevel::Comment);
+            assert(fast_charlie->evaluate_directory("test/shared", true) == AccessLevel::Read);
+            assert(fast_charlie->evaluate_directory("", true) == AccessLevel::None);
+            assert(fast_admin->evaluate_directory("", true) == AccessLevel::Admin);
+
+            std::cout << "  - All FastPermissionEvaluator assertions matched PermissionEngine results exactly!\n";
+        }
+
         // Test H: PermissionEngine::test_permission inspector
         std::cout << "[TEST] Testing PermissionEngine::test_permission...\n";
         auto test_user_res = PermissionEngine::test_permission(

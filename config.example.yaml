@@ -11,6 +11,8 @@ server:
   worker_threads: 8
   max_payload_bytes: 33554432 # 32 MB
   keepalive_timeout_seconds: 120
+  search_timeout_ms: 5000
+  max_concurrent_searches: 4
   # cors_allowed_origins:
   #   - "http://localhost:5173"
   #   - "https://editor.example.com"

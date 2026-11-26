@@ -25,6 +25,7 @@
 #include "cme/dialog/dialog_service.hpp"
 #include "cme/dialog/agent_manager.hpp"
 #include "cme/dialog/agent_socket_data.hpp"
+#include "cme/server/thread_pool.hpp"
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <memory>
@@ -291,6 +292,8 @@ private:
 
     std::chrono::system_clock::time_point start_time_;
     std::atomic<bool> is_running_{false};
+    std::atomic<size_t> active_searches_{0};
+    std::unique_ptr<ThreadPool> search_thread_pool_;
     void* us_listen_socket_{nullptr};
     void* uws_loop_{nullptr};
     void* uws_app_{nullptr};

@@ -1072,4 +1072,310 @@ Result<PermissionEngine::TestPermissionResult> PermissionEngine::test_permission
     }
 }
 
+// -----------------------------------------------------------------------------
+// FastPermissionEvaluator Implementation
+// -----------------------------------------------------------------------------
+
+Result<FastPermissionEvaluator> FastPermissionEvaluator::create(
+    pqxx::connection& conn,
+    const std::string& user_id,
+    bool is_system_admin
+) {
+    try {
+        pqxx::read_transaction tx(conn);
+        return create(tx, user_id, is_system_admin);
+    } catch (const std::exception& e) {
+        std::cerr << "[ERROR] FastPermissionEvaluator::create failed: " << e.what() << "\n";
+        return std::unexpected(ErrorCode::DatabaseError);
+    }
+}
+
+Result<FastPermissionEvaluator> FastPermissionEvaluator::create(
+    pqxx::read_transaction& tx,
+    const std::string& user_id,
+    bool is_system_admin
+) {
+    try {
+        FastPermissionEvaluator eval;
+        eval.user_id_ = user_id;
+        eval.is_system_admin_ = is_system_admin;
+
+        // If user is system admin, all checks resolve to Admin without DB ACLs
+        if (is_system_admin) {
+            return eval;
+        }
+
+        // 1. Resolve effective teams for user
+        auto team_rows = tx.exec_params(
+            R"(
+            WITH RECURSIVE effective_teams AS (
+                SELECT team_id FROM team_members WHERE user_id = $1::uuid
+                UNION
+                SELECT tp.parent_team_id
+                FROM team_parents tp
+                JOIN effective_teams et ON tp.child_team_id = et.team_id
+            )
+            SELECT team_id::text FROM effective_teams;
+            )",
+            user_id
+        );
+        for (const auto& r : team_rows) {
+            eval.effective_teams_.insert(r[0].as<std::string>());
+        }
+
+        // 2. Fetch document ACLs
+        auto doc_perm_rows = tx.exec(
+            "SELECT target_id::text, grantee_type, COALESCE(grantee_id::text, ''), access_level "
+            "FROM permissions "
+            "WHERE target_type = 'DOCUMENT';"
+        );
+        for (const auto& r : doc_perm_rows) {
+            std::string target_id = r[0].as<std::string>();
+            std::string grantee_type = r[1].as<std::string>();
+            std::string grantee_id = r[2].as<std::string>();
+            AccessLevel lvl = parse_access_level(r[3].as<std::string>());
+
+            if (grantee_type == "USER" && grantee_id != user_id) continue;
+            if (grantee_type == "TEAM" && !eval.effective_teams_.contains(grantee_id)) continue;
+
+            eval.doc_grants_[target_id].push_back({
+                .grantee_type = std::move(grantee_type),
+                .grantee_id = std::move(grantee_id),
+                .level = lvl,
+                .is_inheritable = false
+            });
+        }
+
+        // 3. Fetch directory metadata ownership
+        auto dir_meta_rows = tx.exec(
+            "SELECT directory_path, COALESCE(owner_user_id::text, ''), COALESCE(owner_team_id::text, '') "
+            "FROM directory_metadata;"
+        );
+        for (const auto& r : dir_meta_rows) {
+            std::string d_path = normalize_dir(r[0].as<std::string>());
+            eval.dir_metadata_[d_path] = DirMeta{
+                .owner_user_id = r[1].as<std::string>(),
+                .owner_team_id = r[2].as<std::string>()
+            };
+        }
+
+        // 4. Fetch directory ACLs
+        auto dir_perm_rows = tx.exec(
+            "SELECT COALESCE(directory_path, ''), grantee_type, COALESCE(grantee_id::text, ''), access_level, is_inheritable "
+            "FROM permissions "
+            "WHERE target_type = 'DIRECTORY';"
+        );
+        for (const auto& r : dir_perm_rows) {
+            std::string grantee_type = r[1].as<std::string>();
+            std::string grantee_id = r[2].as<std::string>();
+            if (grantee_type == "USER" && grantee_id != user_id) continue;
+            if (grantee_type == "TEAM" && !eval.effective_teams_.contains(grantee_id)) continue;
+
+            std::string d_path = normalize_dir(r[0].as<std::string>());
+            AccessLevel lvl = parse_access_level(r[3].as<std::string>());
+            bool is_inheritable = r[4].as<bool>();
+
+            eval.dir_grants_[d_path].push_back({
+                .grantee_type = std::move(grantee_type),
+                .grantee_id = std::move(grantee_id),
+                .level = lvl,
+                .is_inheritable = is_inheritable
+            });
+        }
+
+        return eval;
+    } catch (const std::exception& e) {
+        std::cerr << "[ERROR] FastPermissionEvaluator::create(tx) failed: " << e.what() << "\n";
+        return std::unexpected(ErrorCode::DatabaseError);
+    }
+}
+
+std::string FastPermissionEvaluator::normalize_dir(std::string dir_str) {
+    if (dir_str == "." || dir_str == "/") return "";
+    while (!dir_str.empty() && (dir_str.front() == '/' || dir_str.front() == '\\')) dir_str.erase(0, 1);
+    while (!dir_str.empty() && (dir_str.back() == '/' || dir_str.back() == '\\')) dir_str.pop_back();
+    return dir_str;
+}
+
+std::optional<AccessLevel> FastPermissionEvaluator::resolve_grants(
+    const std::vector<GrantRow>& grants,
+    bool is_direct_target,
+    const std::string& user_id,
+    const std::unordered_set<std::string>& effective_teams
+) {
+    std::optional<AccessLevel> user_level;
+    std::optional<AccessLevel> team_level;
+    std::optional<AccessLevel> everyone_level;
+
+    for (const auto& g : grants) {
+        if (!is_direct_target && !g.is_inheritable) {
+            continue;
+        }
+        if (g.grantee_type == "USER" && g.grantee_id == user_id) {
+            if (!user_level.has_value() || static_cast<uint8_t>(g.level) > static_cast<uint8_t>(*user_level)) {
+                user_level = g.level;
+            }
+        } else if (g.grantee_type == "TEAM" && effective_teams.contains(g.grantee_id)) {
+            if (!team_level.has_value() || static_cast<uint8_t>(g.level) > static_cast<uint8_t>(*team_level)) {
+                team_level = g.level;
+            }
+        } else if (g.grantee_type == "EVERYONE") {
+            if (!everyone_level.has_value() || static_cast<uint8_t>(g.level) > static_cast<uint8_t>(*everyone_level)) {
+                everyone_level = g.level;
+            }
+        }
+    }
+
+    if (user_level.has_value()) return user_level;
+    if (team_level.has_value()) return team_level;
+    if (everyone_level.has_value()) return everyone_level;
+    return std::nullopt;
+}
+
+AccessLevel FastPermissionEvaluator::evaluate_directory_ancestors(std::filesystem::path current_dir) const {
+    std::vector<std::string> dirs_to_cache;
+
+    while (true) {
+        std::string dir_str = normalize_dir(current_dir.string());
+
+        auto cache_it = dir_level_cache_.find(dir_str);
+        if (cache_it != dir_level_cache_.end()) {
+            AccessLevel lvl = cache_it->second;
+            for (const auto& d : dirs_to_cache) {
+                dir_level_cache_[d] = lvl;
+            }
+            return lvl;
+        }
+
+        std::optional<AccessLevel> dir_level;
+
+        auto meta_it = dir_metadata_.find(dir_str);
+        if (meta_it != dir_metadata_.end()) {
+            if (!meta_it->second.owner_user_id.empty() && meta_it->second.owner_user_id == user_id_) {
+                dir_level = AccessLevel::Edit;
+            } else if (!meta_it->second.owner_team_id.empty() && effective_teams_.contains(meta_it->second.owner_team_id)) {
+                dir_level = AccessLevel::Edit;
+            }
+        }
+
+        auto grant_it = dir_grants_.find(dir_str);
+        if (grant_it != dir_grants_.end()) {
+            auto match = resolve_grants(grant_it->second, false, user_id_, effective_teams_);
+            if (match.has_value()) {
+                if (!dir_level.has_value() || static_cast<uint8_t>(*match) > static_cast<uint8_t>(*dir_level)) {
+                    dir_level = *match;
+                }
+            }
+        }
+
+        if (dir_level.has_value()) {
+            dir_level_cache_[dir_str] = *dir_level;
+            for (const auto& d : dirs_to_cache) {
+                dir_level_cache_[d] = *dir_level;
+            }
+            return *dir_level;
+        }
+
+        dirs_to_cache.push_back(dir_str);
+
+        if (dir_str.empty() || current_dir == "/" || current_dir == ".") {
+            break;
+        }
+        current_dir = current_dir.parent_path();
+    }
+
+    dir_level_cache_[""] = AccessLevel::None;
+    for (const auto& d : dirs_to_cache) {
+        dir_level_cache_[d] = AccessLevel::None;
+    }
+    return AccessLevel::None;
+}
+
+AccessLevel FastPermissionEvaluator::evaluate_document(
+    const std::string& doc_id,
+    const std::string& fs_path,
+    const std::string& owner_user_id,
+    const std::string& owner_team_id
+) const {
+    if (is_system_admin_) {
+        return AccessLevel::Admin;
+    }
+
+    std::optional<AccessLevel> doc_level;
+
+    if (!owner_user_id.empty() && owner_user_id == user_id_) {
+        doc_level = AccessLevel::Edit;
+    } else if (!owner_team_id.empty() && effective_teams_.contains(owner_team_id)) {
+        doc_level = AccessLevel::Edit;
+    }
+
+    if (!doc_id.empty()) {
+        auto it = doc_grants_.find(doc_id);
+        if (it != doc_grants_.end()) {
+            auto acl_match = resolve_grants(it->second, true, user_id_, effective_teams_);
+            if (acl_match.has_value()) {
+                if (!doc_level.has_value() || static_cast<uint8_t>(*acl_match) > static_cast<uint8_t>(*doc_level)) {
+                    doc_level = *acl_match;
+                }
+            }
+        }
+    }
+
+    if (doc_level.has_value()) {
+        return *doc_level;
+    }
+
+    if (fs_path.empty()) {
+        return AccessLevel::None;
+    }
+
+    return evaluate_directory_ancestors(std::filesystem::path(fs_path).parent_path());
+}
+
+AccessLevel FastPermissionEvaluator::evaluate_directory(
+    const std::string& dir_path,
+    bool is_direct
+) const {
+    if (is_system_admin_) {
+        return AccessLevel::Admin;
+    }
+
+    std::string dir_str = normalize_dir(dir_path);
+
+    if (is_direct) {
+        std::optional<AccessLevel> dir_level;
+
+        auto meta_it = dir_metadata_.find(dir_str);
+        if (meta_it != dir_metadata_.end()) {
+            if (!meta_it->second.owner_user_id.empty() && meta_it->second.owner_user_id == user_id_) {
+                dir_level = AccessLevel::Edit;
+            } else if (!meta_it->second.owner_team_id.empty() && effective_teams_.contains(meta_it->second.owner_team_id)) {
+                dir_level = AccessLevel::Edit;
+            }
+        }
+
+        auto grant_it = dir_grants_.find(dir_str);
+        if (grant_it != dir_grants_.end()) {
+            auto match = resolve_grants(grant_it->second, true, user_id_, effective_teams_);
+            if (match.has_value()) {
+                if (!dir_level.has_value() || static_cast<uint8_t>(*match) > static_cast<uint8_t>(*dir_level)) {
+                    dir_level = *match;
+                }
+            }
+        }
+
+        if (dir_level.has_value()) {
+            return *dir_level;
+        }
+
+        if (dir_str.empty()) {
+            return AccessLevel::None;
+        }
+
+        return evaluate_directory_ancestors(std::filesystem::path(dir_str).parent_path());
+    }
+
+    return evaluate_directory_ancestors(std::filesystem::path(dir_str));
+}
+
 } // namespace cme::db

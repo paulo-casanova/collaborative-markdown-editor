@@ -9,6 +9,9 @@
 #include <vector>
 #include <string_view>
 #include <optional>
+#include <unordered_set>
+#include <unordered_map>
+#include <filesystem>
 #include <pqxx/pqxx>
 #include "cme/common.hpp"
 
@@ -183,6 +186,89 @@ struct TestPermissionResult {
         const std::string& target_id,
         const std::string& fs_path
     );
+};
+
+/**
+ * @class FastPermissionEvaluator
+ * @brief Batch in-memory permission evaluator for high-throughput queries (e.g. search).
+ *
+ * Pre-loads user's transitive DAG teams, document ACLs, directory metadata, and directory ACLs
+ * in a single database transaction, allowing thousands of document permission checks in memory
+ * without any subsequent database roundtrips.
+ */
+class FastPermissionEvaluator {
+public:
+    struct GrantRow {
+        std::string grantee_type; // "USER", "TEAM", "EVERYONE"
+        std::string grantee_id;
+        AccessLevel level{AccessLevel::None};
+        bool is_inheritable{true};
+    };
+
+    struct DirMeta {
+        std::string owner_user_id;
+        std::string owner_team_id;
+    };
+
+    /**
+     * @brief Creates a FastPermissionEvaluator by loading effective teams, metadata, and ACLs.
+     */
+    static Result<FastPermissionEvaluator> create(
+        pqxx::connection& conn,
+        const std::string& user_id,
+        bool is_system_admin
+    );
+
+    /**
+     * @brief Creates a FastPermissionEvaluator within an existing read transaction.
+     */
+    static Result<FastPermissionEvaluator> create(
+        pqxx::read_transaction& tx,
+        const std::string& user_id,
+        bool is_system_admin
+    );
+
+    /**
+     * @brief Evaluates effective access level for a document in memory.
+     */
+    [[nodiscard]] AccessLevel evaluate_document(
+        const std::string& doc_id,
+        const std::string& fs_path,
+        const std::string& owner_user_id = "",
+        const std::string& owner_team_id = ""
+    ) const;
+
+    /**
+     * @brief Evaluates effective access level for a directory in memory.
+     */
+    [[nodiscard]] AccessLevel evaluate_directory(
+        const std::string& dir_path,
+        bool is_direct = true
+    ) const;
+
+    [[nodiscard]] bool is_admin() const noexcept { return is_system_admin_; }
+    [[nodiscard]] const std::unordered_set<std::string>& get_effective_teams() const noexcept { return effective_teams_; }
+
+private:
+    FastPermissionEvaluator() = default;
+
+    static std::string normalize_dir(std::string d);
+    static std::optional<AccessLevel> resolve_grants(
+        const std::vector<GrantRow>& grants,
+        bool is_direct_target,
+        const std::string& user_id,
+        const std::unordered_set<std::string>& effective_teams
+    );
+
+    AccessLevel evaluate_directory_ancestors(std::filesystem::path current_dir) const;
+
+    bool is_system_admin_{false};
+    std::string user_id_;
+    std::unordered_set<std::string> effective_teams_;
+    std::unordered_map<std::string, std::vector<GrantRow>> doc_grants_;
+    std::unordered_map<std::string, DirMeta> dir_metadata_;
+    std::unordered_map<std::string, std::vector<GrantRow>> dir_grants_;
+    mutable std::unordered_map<std::string, AccessLevel> dir_level_cache_;
 };
 
 } // namespace cme::db

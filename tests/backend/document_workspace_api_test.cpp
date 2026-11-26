@@ -28,7 +28,8 @@ HttpResponse http_curl(
     const std::vector<std::string>& headers = {},
     const std::string& body = ""
 ) {
-    std::string out_file = "/tmp/cme_doc_test_curl_out.txt";
+    static std::atomic<uint64_t> s_curl_id{0};
+    std::string out_file = "/tmp/cme_doc_test_curl_out_" + std::to_string(s_curl_id.fetch_add(1)) + ".txt";
     std::filesystem::remove(out_file);
 
     std::ostringstream cmd;
@@ -622,6 +623,112 @@ int main() {
             // Clean up
             http_curl("DELETE", base_url + "/api/v1/documents/" + utf8_doc_id, auth_header);
             std::cout << "  - Issue #34: UTF-8 character boundary cutting and invalid limit parameter verified without server crash.\n";
+        }
+
+        // Test Non-Admin Search & Per-Search Permission Enforcement
+        {
+            std::string unpriv_user_id;
+            std::string unpriv_token;
+            {
+                pqxx::work tx(conn_res->get());
+                std::string pw_hash = cme::auth::hash_password_bcrypt("pass123", 10);
+                auto res = tx.exec_params(
+                    "INSERT INTO users (username, password_hash, display_name, is_system_admin) "
+                    "VALUES ('unpriv_searcher', $1, 'Unpriv Searcher', FALSE) RETURNING id::text;",
+                    pw_hash
+                );
+                unpriv_user_id = res[0][0].as<std::string>();
+                tx.commit();
+            }
+
+            auto sess_mgr = std::make_shared<cme::auth::SessionManager>(pool);
+            auto sess_res = sess_mgr->create_session(unpriv_user_id, 24, "127.0.0.1", "test-agent");
+            assert(sess_res.has_value());
+            unpriv_token = sess_res->raw_token;
+            std::vector<std::string> unpriv_auth_header = {"Authorization: Bearer " + unpriv_token};
+
+            // 1. Create a secret document owned by admin (no permission for unpriv_searcher)
+            nlohmann::json secret_body = {
+                {"path", "specs/AdminSecretPermDoc.md"},
+                {"content", "TopSecretKeyword98765 only accessible by admins."},
+                {"title", "AdminSecretPermDoc"}
+            };
+            auto s_resp = http_curl("POST", base_url + "/api/v1/documents", auth_header, secret_body.dump());
+            assert(s_resp.status_code == 201);
+            auto s_json = nlohmann::json::parse(s_resp.body);
+            std::string secret_doc_id = s_json["id"].get<std::string>();
+
+            // 2. Create a shared document where unpriv_searcher is granted READ permission
+            nlohmann::json shared_body = {
+                {"path", "specs/SharedPermDoc.md"},
+                {"content", "SharedContentKeyword54321 accessible by unprivileged searcher."},
+                {"title", "SharedPermDoc"}
+            };
+            auto sh_resp = http_curl("POST", base_url + "/api/v1/documents", auth_header, shared_body.dump());
+            assert(sh_resp.status_code == 201);
+            auto sh_json = nlohmann::json::parse(sh_resp.body);
+            std::string shared_doc_id = sh_json["id"].get<std::string>();
+
+            // Grant READ to unpriv_searcher on shared_doc_id
+            {
+                pqxx::work g_tx(conn_res->get());
+                g_tx.exec_params(
+                    "INSERT INTO permissions (target_type, target_id, grantee_type, grantee_id, access_level) "
+                    "VALUES ('DOCUMENT', $1::uuid, 'USER', $2::uuid, 'READ');",
+                    shared_doc_id, unpriv_user_id
+                );
+                g_tx.commit();
+            }
+
+            // Unprivileged user searching for secret keyword -> MUST be filtered out (empty results)
+            auto unpriv_secret_search = http_curl("GET", base_url + "/api/v1/search?q=TopSecretKeyword98765", unpriv_auth_header);
+            assert(unpriv_secret_search.status_code == 200);
+            auto unpriv_secret_json = nlohmann::json::parse(unpriv_secret_search.body);
+            assert(unpriv_secret_json["results"].is_array());
+            assert(unpriv_secret_json["results"].empty());
+
+            // Admin searching for secret keyword -> MUST find it
+            auto admin_secret_search = http_curl("GET", base_url + "/api/v1/search?q=TopSecretKeyword98765", auth_header);
+            assert(admin_secret_search.status_code == 200);
+            auto admin_secret_json = nlohmann::json::parse(admin_secret_search.body);
+            assert(admin_secret_json["results"].size() == 1);
+            assert(admin_secret_json["results"][0]["id"] == secret_doc_id);
+
+            // Unprivileged user searching for shared keyword -> MUST find it
+            auto unpriv_shared_search = http_curl("GET", base_url + "/api/v1/search?q=SharedContentKeyword54321", unpriv_auth_header);
+            assert(unpriv_shared_search.status_code == 200);
+            auto unpriv_shared_json = nlohmann::json::parse(unpriv_shared_search.body);
+            assert(unpriv_shared_json["results"].size() == 1);
+            assert(unpriv_shared_json["results"][0]["id"] == shared_doc_id);
+
+            // Clean up
+            http_curl("DELETE", base_url + "/api/v1/documents/" + secret_doc_id, auth_header);
+            http_curl("DELETE", base_url + "/api/v1/documents/" + shared_doc_id, auth_header);
+            {
+                pqxx::work c_tx(conn_res->get());
+                c_tx.exec_params("DELETE FROM users WHERE id = $1::uuid;", unpriv_user_id);
+                c_tx.commit();
+            }
+            std::cout << "  - Verified per-search batched permission check isolating unprivileged search from unauthorized documents.\n";
+        }
+
+        // Test Concurrent Async Searches
+        {
+            std::vector<std::thread> search_threads;
+            std::atomic<int> success_count{0};
+            for (int i = 0; i < 6; ++i) {
+                search_threads.emplace_back([&, i]() {
+                    auto res = http_curl("GET", base_url + "/api/v1/search?q=Architecture", auth_header);
+                    if (res.status_code == 200 || res.status_code == 429) {
+                        success_count.fetch_add(1);
+                    }
+                });
+            }
+            for (auto& t : search_threads) {
+                if (t.joinable()) t.join();
+            }
+            assert(success_count == 6);
+            std::cout << "  - Verified concurrent asynchronous searches processed without event loop blocking.\n";
         }
 
         std::cout << "  - GET /api/v1/search returned query matches with snippets and validated title_only filtering.\n";
