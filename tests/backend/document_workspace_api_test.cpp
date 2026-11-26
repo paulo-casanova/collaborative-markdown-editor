@@ -451,6 +451,106 @@ int main() {
             assert(bin_revs_json.empty());
             std::cout << "  - GET /api/v1/documents/{id}/revisions for binary file returns empty list gracefully.\n";
         }
+
+        // 2.5e LLM qualification on Document Create, Update (PUT/PATCH) and Revision attribution
+        {
+            // 1. Create document with LLM model attribution in JSON body
+            nlohmann::json create_llm_payload = {
+                {"path", "docs/ai_generated_guide.md"},
+                {"title", "AI Generated Guide"},
+                {"content", "# AI Guide\nCreated by Gemini."},
+                {"llm_model", "gemini-1.5-pro"}
+            };
+            auto create_llm_resp = http_curl("POST", base_url + "/api/v1/documents", auth_header, create_llm_payload.dump());
+            assert(create_llm_resp.status_code == 201);
+            auto ai_doc_json = nlohmann::json::parse(create_llm_resp.body);
+            std::string ai_doc_id = ai_doc_json["id"].get<std::string>();
+
+            // Verify revision 1 has llm_model
+            auto ai_revs_resp = http_curl("GET", base_url + "/api/v1/documents/" + ai_doc_id + "/revisions", auth_header);
+            assert(ai_revs_resp.status_code == 200);
+            auto ai_revs = nlohmann::json::parse(ai_revs_resp.body);
+            assert(ai_revs.size() == 1);
+            assert(ai_revs[0]["revision_number"] == 1);
+            assert(ai_revs[0]["llm_model"] == "gemini-1.5-pro");
+            assert(ai_revs[0]["llm"] == "gemini-1.5-pro");
+
+            // 2. Update via PUT with X-LLM-Model header
+            std::vector<std::string> claude_headers = auth_header;
+            claude_headers.push_back("X-LLM-Model: claude-3-5-sonnet");
+            nlohmann::json put_payload = {
+                {"content", "# AI Guide\nUpdated by Claude 3.5 Sonnet."}
+            };
+            auto put_resp = http_curl("PUT", base_url + "/api/v1/documents/" + ai_doc_id, claude_headers, put_payload.dump());
+            assert(put_resp.status_code == 200);
+
+            // Verify revision 2 has claude-3-5-sonnet
+            auto ai_revs2_resp = http_curl("GET", base_url + "/api/v1/documents/" + ai_doc_id + "/revisions", auth_header);
+            assert(ai_revs2_resp.status_code == 200);
+            auto ai_revs2 = nlohmann::json::parse(ai_revs2_resp.body);
+            assert(ai_revs2.size() == 2);
+            assert(ai_revs2[0]["revision_number"] == 2);
+            assert(ai_revs2[0]["llm_model"] == "claude-3-5-sonnet");
+            assert(ai_revs2[0]["llm"] == "claude-3-5-sonnet");
+
+            // 3. Update via PATCH with "llm" property in body
+            nlohmann::json patch_payload = {
+                {"content", "# AI Guide\nPatched by GPT-4o."},
+                {"llm", "gpt-4o"}
+            };
+            auto patch_resp = http_curl("PATCH", base_url + "/api/v1/documents/" + ai_doc_id, auth_header, patch_payload.dump());
+            assert(patch_resp.status_code == 200);
+
+            // Verify revision 3 has gpt-4o
+            auto rev3_resp = http_curl("GET", base_url + "/api/v1/documents/" + ai_doc_id + "/revisions/3", auth_header);
+            assert(rev3_resp.status_code == 200);
+            auto rev3 = nlohmann::json::parse(rev3_resp.body);
+            assert(rev3["revision_number"] == 3);
+            assert(rev3["llm_model"] == "gpt-4o");
+            assert(rev3["llm"] == "gpt-4o");
+
+            // 4. Update via normal human edit (no LLM model)
+            nlohmann::json human_payload = {
+                {"content", "# AI Guide\nReviewed and edited by human editor."}
+            };
+            auto human_resp = http_curl("PUT", base_url + "/api/v1/documents/" + ai_doc_id, auth_header, human_payload.dump());
+            assert(human_resp.status_code == 200);
+
+            auto rev4_resp = http_curl("GET", base_url + "/api/v1/documents/" + ai_doc_id + "/revisions/4", auth_header);
+            assert(rev4_resp.status_code == 200);
+            auto rev4 = nlohmann::json::parse(rev4_resp.body);
+            assert(rev4["revision_number"] == 4);
+            assert(rev4["llm_model"].is_null());
+            assert(rev4["llm"].is_null());
+
+            // 5. Verify audit logs contain details->>'llm_model'
+            {
+                pqxx::work atx(conn_res->get());
+                auto r = atx.exec_params(
+                    "SELECT action, result, details->>'llm_model' FROM audit_logs "
+                    "WHERE document_id = $1::uuid ORDER BY id ASC;",
+                    ai_doc_id
+                );
+                assert(!r.empty());
+                bool found_create_audit = false;
+                bool found_claude_audit = false;
+                bool found_gpt_audit = false;
+                bool found_human_audit = false;
+                for (const auto& row : r) {
+                    std::string act = row[0].as<std::string>();
+                    std::string llm = row[2].is_null() ? "" : row[2].as<std::string>();
+                    if (act == "CREATE_DOCUMENT" && llm == "gemini-1.5-pro") found_create_audit = true;
+                    if (act == "UPDATE_DOCUMENT" && llm == "claude-3-5-sonnet") found_claude_audit = true;
+                    if (act == "UPDATE_DOCUMENT" && llm == "gpt-4o") found_gpt_audit = true;
+                    if (act == "UPDATE_DOCUMENT" && llm.empty()) found_human_audit = true;
+                }
+                assert(found_create_audit);
+                assert(found_claude_audit);
+                assert(found_gpt_audit);
+                assert(found_human_audit);
+            }
+            std::cout << "  - Verified REST LLM qualification in document revisions and audit logs.\n";
+        }
     }
 
     // 2.6 PATCH /api/v1/documents/{id}/move

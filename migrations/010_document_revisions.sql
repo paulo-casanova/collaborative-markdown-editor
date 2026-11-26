@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     content TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     metadata JSONB DEFAULT '{}'::jsonb,
+    llm_model VARCHAR(128),
     CONSTRAINT uq_doc_revision UNIQUE (document_id, revision_number)
 );
 

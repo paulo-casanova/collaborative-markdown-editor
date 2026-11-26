@@ -69,6 +69,7 @@ struct DocumentRevision {
     std::string created_at;
     size_t byte_size{0};
     bool is_latest{false};
+    std::optional<std::string> llm_model;
 
     [[nodiscard]] nlohmann::json to_json(bool include_content = true) const {
         nlohmann::json j = {
@@ -79,7 +80,9 @@ struct DocumentRevision {
             {"author_name", author_name},
             {"created_at", created_at},
             {"byte_size", byte_size > 0 ? byte_size : content.size()},
-            {"is_latest", is_latest}
+            {"is_latest", is_latest},
+            {"llm_model", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)},
+            {"llm", llm_model.has_value() ? nlohmann::json(*llm_model) : nlohmann::json(nullptr)}
         };
         if (include_content) {
             j["content"] = content;
@@ -306,6 +309,7 @@ struct CreateDocumentRequest {
     std::string title;
     bool is_bundle{false};
     bool number_headers{false};
+    std::optional<std::string> llm_model;
 };
 
 /**
@@ -386,7 +390,8 @@ public:
         std::optional<std::string> content,
         std::optional<std::string> title,
         const auth::UserIdentity& user,
-        std::optional<bool> number_headers = std::nullopt
+        std::optional<bool> number_headers = std::nullopt,
+        const std::optional<std::string>& llm_model = std::nullopt
     );
 
     /**
@@ -630,7 +635,8 @@ public:
         const std::string& content,
         const std::string& author_id,
         const std::string& author_name,
-        const nlohmann::json& metadata = nlohmann::json::object()
+        const nlohmann::json& metadata = nlohmann::json::object(),
+        const std::optional<std::string>& llm_model = std::nullopt
     );
 
     /**

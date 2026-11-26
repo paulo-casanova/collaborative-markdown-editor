@@ -2368,6 +2368,7 @@ Result<void> Server::start() {
             }
 
             document::CreateDocumentRequest create_req;
+            std::optional<std::string> opt_llm_model;
             try {
                 auto json = nlohmann::json::parse(*body);
                 if (json.contains("path") && json["path"].is_string()) {
@@ -2385,10 +2386,23 @@ Result<void> Server::start() {
                 if (json.contains("number_headers") && json["number_headers"].is_boolean()) {
                     create_req.number_headers = json["number_headers"].get<bool>();
                 }
+                if (json.contains("llm_model") && json["llm_model"].is_string()) {
+                    opt_llm_model = json["llm_model"].get<std::string>();
+                } else if (json.contains("llm") && json["llm"].is_string()) {
+                    opt_llm_model = json["llm"].get<std::string>();
+                }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
             }
+
+            if (!opt_llm_model.has_value()) {
+                std::string header_llm = header_lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    opt_llm_model = std::move(header_llm);
+                }
+            }
+            create_req.llm_model = opt_llm_model;
 
             if (create_req.path.empty()) {
                 send_json(res, "400 Bad Request", {{"error", "Field 'path' is required"}});
@@ -2397,9 +2411,13 @@ Result<void> Server::start() {
 
             auto doc_res = document_service_->create_document(create_req, *auth_res.value());
             if (!doc_res.has_value()) {
+                nlohmann::json err_details = {{"error", to_string(doc_res.error())}};
+                if (opt_llm_model.has_value()) {
+                    err_details["llm_model"] = *opt_llm_model;
+                }
                 audit_change(user_agent, "CREATE_DOCUMENT", create_req.path,
                              (doc_res.error() == ErrorCode::PermissionDenied) ? "DENIED" : "ERROR",
-                             *auth_res.value(), std::nullopt, {{"error", to_string(doc_res.error())}});
+                             *auth_res.value(), std::nullopt, std::move(err_details));
                 if (doc_res.error() == ErrorCode::AlreadyExists) {
                     send_json(res, "409 Conflict", {{"error", "Document already exists at path"}});
                 } else if (doc_res.error() == ErrorCode::PermissionDenied) {
@@ -2413,8 +2431,12 @@ Result<void> Server::start() {
             }
 
             auto doc = doc_res.value();
+            nlohmann::json audit_details = {{"title", doc.title}};
+            if (opt_llm_model.has_value()) {
+                audit_details["llm_model"] = *opt_llm_model;
+            }
             audit_change(user_agent, "CREATE_DOCUMENT", doc.path, "SUCCESS",
-                         *auth_res.value(), doc.id, {{"title", doc.title}});
+                         *auth_res.value(), doc.id, std::move(audit_details));
 
             send_json(res, "201 Created", doc.to_json(true));
         });
@@ -3075,6 +3097,7 @@ Result<void> Server::start() {
             std::optional<std::string> opt_content;
             std::optional<std::string> title;
             std::optional<bool> number_headers;
+            std::optional<std::string> opt_llm_model;
             try {
                 auto json = nlohmann::json::parse(*body);
                 if (json.contains("content") && json["content"].is_string()) {
@@ -3086,31 +3109,52 @@ Result<void> Server::start() {
                 if (json.contains("number_headers") && json["number_headers"].is_boolean()) {
                     number_headers = json["number_headers"].get<bool>();
                 }
+                if (json.contains("llm_model") && json["llm_model"].is_string()) {
+                    opt_llm_model = json["llm_model"].get<std::string>();
+                } else if (json.contains("llm") && json["llm"].is_string()) {
+                    opt_llm_model = json["llm"].get<std::string>();
+                }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
             }
 
-            auto doc_res = document_service_->update_document(doc_id, opt_content, title, *auth_res.value(), number_headers);
+            if (!opt_llm_model.has_value()) {
+                std::string header_llm = header_lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    opt_llm_model = std::move(header_llm);
+                }
+            }
+
+            auto doc_res = document_service_->update_document(doc_id, opt_content, title, *auth_res.value(), number_headers, opt_llm_model);
             if (!doc_res.has_value()) {
+                nlohmann::json audit_details = nlohmann::json::object();
+                if (opt_llm_model.has_value()) {
+                    audit_details["llm_model"] = *opt_llm_model;
+                }
                 if (doc_res.error() == ErrorCode::PermissionDenied) {
                     std::cout << "[WARN] [EDIT_REJECTED] Rejected REST edit from user '"
                               << auth_res.value()->username << "' on document " << doc_id << ": Permission denied\n";
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "DENIED", *auth_res.value(), doc_id);
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "DENIED", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "403 Forbidden", {{"error", "Permission denied"}});
                 } else if (doc_res.error() == ErrorCode::NotFound) {
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "NOT_FOUND", *auth_res.value(), doc_id);
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "NOT_FOUND", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "404 Not Found", {{"error", "Document not found"}});
                 } else {
                     std::cerr << "[ERROR] [SAVE] Failed to save document " << doc_id << ": " << to_string(doc_res.error()) << "\n";
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "ERROR", *auth_res.value(), doc_id, {{"error", to_string(doc_res.error())}});
+                    audit_details["error"] = to_string(doc_res.error());
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "ERROR", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "500 Internal Server Error", {{"error", "Failed to update document"}});
                 }
                 return;
             }
 
             auto doc = doc_res.value();
-            audit_change(user_agent, "UPDATE_DOCUMENT", doc.path, "SUCCESS", *auth_res.value(), doc.id);
+            nlohmann::json succ_audit_details = nlohmann::json::object();
+            if (opt_llm_model.has_value()) {
+                succ_audit_details["llm_model"] = *opt_llm_model;
+            }
+            audit_change(user_agent, "UPDATE_DOCUMENT", doc.path, "SUCCESS", *auth_res.value(), doc.id, std::move(succ_audit_details));
 
             if (room_manager_) {
                 auto active_room = room_manager_->get_room(doc.id);
@@ -3170,6 +3214,7 @@ Result<void> Server::start() {
             std::optional<std::string> opt_content;
             std::optional<std::string> title;
             std::optional<bool> number_headers;
+            std::optional<std::string> opt_llm_model;
             try {
                 auto json = nlohmann::json::parse(*body);
                 if (json.contains("content") && json["content"].is_string()) {
@@ -3181,31 +3226,52 @@ Result<void> Server::start() {
                 if (json.contains("number_headers") && json["number_headers"].is_boolean()) {
                     number_headers = json["number_headers"].get<bool>();
                 }
+                if (json.contains("llm_model") && json["llm_model"].is_string()) {
+                    opt_llm_model = json["llm_model"].get<std::string>();
+                } else if (json.contains("llm") && json["llm"].is_string()) {
+                    opt_llm_model = json["llm"].get<std::string>();
+                }
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
             }
 
-            auto doc_res = document_service_->update_document(doc_id, opt_content, title, *auth_res.value(), number_headers);
+            if (!opt_llm_model.has_value()) {
+                std::string header_llm = header_lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    opt_llm_model = std::move(header_llm);
+                }
+            }
+
+            auto doc_res = document_service_->update_document(doc_id, opt_content, title, *auth_res.value(), number_headers, opt_llm_model);
             if (!doc_res.has_value()) {
+                nlohmann::json audit_details = nlohmann::json::object();
+                if (opt_llm_model.has_value()) {
+                    audit_details["llm_model"] = *opt_llm_model;
+                }
                 if (doc_res.error() == ErrorCode::PermissionDenied) {
                     std::cout << "[WARN] [EDIT_REJECTED] Rejected REST edit from user '"
                               << auth_res.value()->username << "' on document " << doc_id << ": Permission denied\n";
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "DENIED", *auth_res.value(), doc_id);
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "DENIED", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "403 Forbidden", {{"error", "Permission denied"}});
                 } else if (doc_res.error() == ErrorCode::NotFound) {
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "NOT_FOUND", *auth_res.value(), doc_id);
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "NOT_FOUND", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "404 Not Found", {{"error", "Document not found"}});
                 } else {
                     std::cerr << "[ERROR] [SAVE] Failed to save document " << doc_id << ": " << to_string(doc_res.error()) << "\n";
-                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "ERROR", *auth_res.value(), doc_id, {{"error", to_string(doc_res.error())}});
+                    audit_details["error"] = to_string(doc_res.error());
+                    audit_change(user_agent, "UPDATE_DOCUMENT", "", "ERROR", *auth_res.value(), doc_id, audit_details);
                     send_json(res, "500 Internal Server Error", {{"error", "Failed to update document"}});
                 }
                 return;
             }
 
             auto doc = doc_res.value();
-            audit_change(user_agent, "UPDATE_DOCUMENT", doc.path, "SUCCESS", *auth_res.value(), doc.id);
+            nlohmann::json succ_audit_details = nlohmann::json::object();
+            if (opt_llm_model.has_value()) {
+                succ_audit_details["llm_model"] = *opt_llm_model;
+            }
+            audit_change(user_agent, "UPDATE_DOCUMENT", doc.path, "SUCCESS", *auth_res.value(), doc.id, std::move(succ_audit_details));
             if (room_manager_) {
                 auto active_room = room_manager_->get_room(doc.id);
                 if (active_room) {
@@ -4406,6 +4472,12 @@ Result<void> Server::start() {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
             }
+            if (!req_data.llm_model.has_value()) {
+                std::string header_llm = ctx.lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    req_data.llm_model = std::move(header_llm);
+                }
+            }
             auto create_res = review_service_->create_comment(doc_id, *auth_res.value(), req_data);
             if (!create_res.has_value()) {
                 if (create_res.error() == ErrorCode::PermissionDenied) {
@@ -4455,6 +4527,12 @@ Result<void> Server::start() {
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
+            }
+            if (!llm_model.has_value()) {
+                std::string header_llm = ctx.lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    llm_model = std::move(header_llm);
+                }
             }
             auto reply_res = review_service_->reply_comment(comment_id, *auth_res.value(), content, llm_model);
             if (!reply_res.has_value()) {
@@ -4700,6 +4778,12 @@ Result<void> Server::start() {
             } catch (...) {
                 send_json(res, "400 Bad Request", {{"error", "Invalid JSON payload"}});
                 return;
+            }
+            if (!req_data.llm_model.has_value()) {
+                std::string header_llm = ctx.lookup("x-llm-model");
+                if (!header_llm.empty()) {
+                    req_data.llm_model = std::move(header_llm);
+                }
             }
             auto sug_res = review_service_->create_suggestion(doc_id, *auth_res.value(), req_data);
             if (!sug_res.has_value()) {

@@ -746,17 +746,18 @@ Result<DocumentRecord> DocumentService::create_document(
         // Record initial Revision 1
         std::string author = user.display_name.empty() ? user.username : user.display_name;
         if (author.empty()) author = "Author";
+        const char* llm_model_ptr = req.llm_model.has_value() ? req.llm_model->c_str() : nullptr;
         if (!user.user_id.empty() && is_valid_uuid(user.user_id)) {
             tx.exec_params(
-                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content) "
-                "VALUES ($1::uuid, 1, $2::uuid, $3, $4);",
-                doc.id, user.user_id, author, req.content
+                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, llm_model) "
+                "VALUES ($1::uuid, 1, $2::uuid, $3, $4, $5);",
+                doc.id, user.user_id, author, req.content, llm_model_ptr
             );
         } else {
             tx.exec_params(
-                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content) "
-                "VALUES ($1::uuid, 1, NULL, $2, $3);",
-                doc.id, author, req.content
+                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, llm_model) "
+                "VALUES ($1::uuid, 1, NULL, $2, $3, $4);",
+                doc.id, author, req.content, llm_model_ptr
             );
         }
 
@@ -1452,7 +1453,8 @@ Result<DocumentRecord> DocumentService::update_document(
     std::optional<std::string> content,
     std::optional<std::string> title,
     const auth::UserIdentity& user,
-    std::optional<bool> number_headers
+    std::optional<bool> number_headers,
+    const std::optional<std::string>& llm_model
 ) {
     if (!storage_ || !db_pool_) {
         return std::unexpected(ErrorCode::DatabaseError);
@@ -1547,17 +1549,18 @@ Result<DocumentRecord> DocumentService::update_document(
             if (needs_rev) {
                 std::string author = user.display_name.empty() ? user.username : user.display_name;
                 if (author.empty()) author = "Editor";
+                const char* llm_model_ptr = llm_model.has_value() ? llm_model->c_str() : nullptr;
                 if (!user.user_id.empty() && is_valid_uuid(user.user_id)) {
                     tx.exec_params(
-                        "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content) "
-                        "VALUES ($1::uuid, $2, $3::uuid, $4, $5);",
-                        doc_id, next_rev, user.user_id, author, final_content
+                        "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, llm_model) "
+                        "VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6);",
+                        doc_id, next_rev, user.user_id, author, final_content, llm_model_ptr
                     );
                 } else {
                     tx.exec_params(
-                        "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content) "
-                        "VALUES ($1::uuid, $2, NULL, $3, $4);",
-                        doc_id, next_rev, author, final_content
+                        "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, llm_model) "
+                        "VALUES ($1::uuid, $2, NULL, $3, $4, $5);",
+                        doc_id, next_rev, author, final_content, llm_model_ptr
                     );
                 }
             }
@@ -4146,7 +4149,8 @@ Result<DocumentRevision> DocumentService::record_revision(
     const std::string& content,
     const std::string& author_id,
     const std::string& author_name,
-    const nlohmann::json& metadata
+    const nlohmann::json& metadata,
+    const std::optional<std::string>& llm_model
 ) {
     if (!db_pool_) return std::unexpected(ErrorCode::DatabaseError);
     if (!is_valid_utf8(content) || content.find('\0') != std::string::npos) {
@@ -4160,7 +4164,7 @@ Result<DocumentRevision> DocumentService::record_revision(
 
         // Check latest revision
         auto rev_rows = tx.exec_params(
-            "SELECT id, revision_number, content, TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+            "SELECT id, revision_number, content, TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), llm_model "
             "FROM document_revisions "
             "WHERE document_id = $1::uuid "
             "ORDER BY revision_number DESC "
@@ -4181,28 +4185,30 @@ Result<DocumentRevision> DocumentService::record_revision(
                     .content = content,
                     .created_at = rev_rows[0][3].as<std::string>(),
                     .byte_size = content.size(),
-                    .is_latest = true
+                    .is_latest = true,
+                    .llm_model = rev_rows[0][4].is_null() ? std::nullopt : std::optional<std::string>(rev_rows[0][4].as<std::string>())
                 };
             }
         }
 
         int next_rev = rev_rows.empty() ? 1 : (rev_rows[0][1].as<int>() + 1);
         std::string safe_author_name = author_name.empty() ? "Author" : author_name;
+        const char* llm_model_ptr = llm_model.has_value() ? llm_model->c_str() : nullptr;
 
         pqxx::result ins_rows;
         if (!author_id.empty() && is_valid_uuid(author_id)) {
             ins_rows = tx.exec_params(
-                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, metadata) "
-                "VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::jsonb) "
+                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, metadata, llm_model) "
+                "VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::jsonb, $7) "
                 "RETURNING id, TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"');",
-                doc_id, next_rev, author_id, safe_author_name, content, metadata.dump()
+                doc_id, next_rev, author_id, safe_author_name, content, metadata.dump(), llm_model_ptr
             );
         } else {
             ins_rows = tx.exec_params(
-                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, metadata) "
-                "VALUES ($1::uuid, $2, NULL, $3, $4, $5::jsonb) "
+                "INSERT INTO document_revisions (document_id, revision_number, author_id, author_name, content, metadata, llm_model) "
+                "VALUES ($1::uuid, $2, NULL, $3, $4, $5::jsonb, $6) "
                 "RETURNING id, TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"');",
-                doc_id, next_rev, safe_author_name, content, metadata.dump()
+                doc_id, next_rev, safe_author_name, content, metadata.dump(), llm_model_ptr
             );
         }
 
@@ -4219,7 +4225,8 @@ Result<DocumentRevision> DocumentService::record_revision(
             .content = content,
             .created_at = created_at,
             .byte_size = content.size(),
-            .is_latest = true
+            .is_latest = true,
+            .llm_model = llm_model
         };
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] [REVISION] Failed to record revision: " << e.what() << "\n";
@@ -4247,7 +4254,7 @@ Result<std::vector<DocumentRevision>> DocumentService::list_revisions(
 
         auto rows = tx.exec_params(
             "SELECT id, document_id, revision_number, COALESCE(author_id::text, ''), author_name, "
-            "       TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), LENGTH(content) "
+            "       TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), LENGTH(content), llm_model "
             "FROM document_revisions "
             "WHERE document_id = $1::uuid "
             "ORDER BY revision_number DESC;",
@@ -4318,7 +4325,8 @@ Result<std::vector<DocumentRevision>> DocumentService::list_revisions(
                 .content = "",
                 .created_at = r[5].as<std::string>(),
                 .byte_size = r[6].as<size_t>(),
-                .is_latest = (rev_num == max_rev)
+                .is_latest = (rev_num == max_rev),
+                .llm_model = r[7].is_null() ? std::nullopt : std::optional<std::string>(r[7].as<std::string>())
             });
         }
         return result;
@@ -4350,7 +4358,8 @@ Result<DocumentRevision> DocumentService::get_revision(
         auto rows = tx.exec_params(
             "SELECT id, document_id, revision_number, COALESCE(author_id::text, ''), author_name, "
             "       content, TO_CHAR(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
-            "       (revision_number = (SELECT MAX(revision_number) FROM document_revisions WHERE document_id = $1::uuid)) "
+            "       (revision_number = (SELECT MAX(revision_number) FROM document_revisions WHERE document_id = $1::uuid)), "
+            "       llm_model "
             "FROM document_revisions "
             "WHERE document_id = $1::uuid AND revision_number = $2;",
             doc_id, revision_number
@@ -4371,7 +4380,8 @@ Result<DocumentRevision> DocumentService::get_revision(
             .content = content,
             .created_at = r[6].as<std::string>(),
             .byte_size = content.size(),
-            .is_latest = r[7].as<bool>()
+            .is_latest = r[7].as<bool>(),
+            .llm_model = r[8].is_null() ? std::nullopt : std::optional<std::string>(r[8].as<std::string>())
         };
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] [REVISION] Failed to get revision: " << e.what() << "\n";

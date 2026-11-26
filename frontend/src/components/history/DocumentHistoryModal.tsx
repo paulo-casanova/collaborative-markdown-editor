@@ -11,6 +11,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { DocumentRevisionSummary } from '../../api/documents';
+import { LlmBadge } from '../common/LlmBadge';
 
 interface DocumentHistoryModalProps {
   isOpen: boolean;
@@ -209,7 +210,8 @@ export const DocumentHistoryModal: React.FC<DocumentHistoryModalProps> = ({
       const revStr = `v${rev.revision_number}`;
       const author = (rev.author_name || '').toLowerCase();
       const date = formatDate(rev.created_at).toLowerCase();
-      return revStr.includes(q) || author.includes(q) || date.includes(q);
+      const llm = (rev.llm_model || rev.llm || '').toLowerCase();
+      return revStr.includes(q) || author.includes(q) || date.includes(q) || llm.includes(q);
     });
   }, [revisions, searchQuery]);
 
@@ -410,6 +412,7 @@ export const DocumentHistoryModal: React.FC<DocumentHistoryModalProps> = ({
                               <span className="truncate max-w-[180px] font-medium" title={rev.author_name || 'Author'}>
                                 {rev.author_name || 'Author'}
                               </span>
+                              <LlmBadge model={rev.llm_model || rev.llm} />
                             </div>
                           </td>
 

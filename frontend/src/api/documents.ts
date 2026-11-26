@@ -486,6 +486,8 @@ export interface DocumentRevisionSummary {
   created_at: string;
   byte_size: number;
   is_latest: boolean;
+  llm_model?: string | null;
+  llm?: string | null;
 }
 
 export interface DocumentRevisionDetail extends DocumentRevisionSummary {
