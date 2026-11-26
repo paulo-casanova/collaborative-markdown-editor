@@ -18,6 +18,7 @@ import {
   acknowledgeAllSuggestions,
 } from '../../api/reviews';
 import { useUIStore } from '../../stores/uiStore';
+import { LlmBadge } from '../common/LlmBadge';
 
 function formatRelativeTime(dateStr?: string): string {
   if (!dateStr) return '';
@@ -323,6 +324,7 @@ export const SuggestionsDashboardView: React.FC = () => {
                         @{suggestion.author.username}
                       </span>
                     )}
+                    <LlmBadge model={suggestion.llm_model} />
                   </div>
 
                   <div className="flex items-center gap-1.5 text-[11px] text-cme-text-muted">

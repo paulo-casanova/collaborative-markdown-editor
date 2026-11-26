@@ -18,6 +18,7 @@ import {
   acknowledgeAllComments,
 } from '../../api/reviews';
 import { useUIStore } from '../../stores/uiStore';
+import { LlmBadge } from '../common/LlmBadge';
 
 function formatRelativeTime(dateStr?: string): string {
   if (!dateStr) return '';
@@ -329,6 +330,7 @@ export const CommentsDashboardView: React.FC = () => {
                           @{thread.author.username}
                         </span>
                       )}
+                      <LlmBadge model={thread.llm_model} />
                     </div>
 
                     <div className="flex items-center gap-1.5 text-[11px] text-cme-text-muted">
@@ -386,6 +388,7 @@ export const CommentsDashboardView: React.FC = () => {
                                 <span className="font-medium text-cme-text-base text-[11px]">
                                   {reply.author?.display_name || reply.author?.username || 'Anonymous'}
                                 </span>
+                                <LlmBadge model={reply.llm_model} />
                               </div>
                               <span className="text-[10px] text-cme-text-muted">
                                 {formatRelativeTime(reply.created_at)}

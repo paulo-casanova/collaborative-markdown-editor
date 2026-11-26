@@ -16,6 +16,7 @@ import { CommentRecord } from '../../review/types';
 import { useReviewStore } from '../../stores/reviewStore';
 import { TaskCard } from './TaskCard';
 import { NewTaskModal } from './NewTaskModal';
+import { LlmBadge } from '../common/LlmBadge';
 
 interface CommentCardProps {
   comment: CommentRecord;
@@ -167,10 +168,13 @@ export const CommentCard: React.FC<CommentCardProps> = ({
             {(comment.author?.display_name || comment.author?.username || 'U')[0].toUpperCase()}
           </div>
           <div>
-            <span className="font-semibold text-xs text-cme-text-base">
-              {comment.author?.display_name || comment.author?.username || 'Unknown'}
-            </span>
-            <span className="text-[10px] text-cme-text-muted ml-1.5 font-mono">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-semibold text-xs text-cme-text-base">
+                {comment.author?.display_name || comment.author?.username || 'Unknown'}
+              </span>
+              <LlmBadge model={comment.llm_model} />
+            </div>
+            <span className="text-[10px] text-cme-text-muted font-mono">
               {comment.created_at ? new Date(comment.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
             </span>
           </div>
@@ -304,7 +308,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
           {comment.replies.map((reply) => (
             <div key={reply.id} className="text-xs space-y-0.5">
               <div className="flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <div
                     className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold text-white"
                     style={{ backgroundColor: reply.author?.avatar_color || '#10b981' }}
@@ -314,6 +318,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
                   <span className="font-medium text-[11px] text-cme-text-base">
                     {reply.author?.display_name || reply.author?.username}
                   </span>
+                  <LlmBadge model={reply.llm_model} />
                   <span className="text-[10px] text-cme-text-muted">
                     {reply.created_at ? new Date(reply.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
                   </span>

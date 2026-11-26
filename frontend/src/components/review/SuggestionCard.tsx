@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { SuggestionRecord } from '../../review/types';
 import { useReviewStore } from '../../stores/reviewStore';
+import { LlmBadge } from '../common/LlmBadge';
 
 interface SuggestionCardProps {
   suggestion: SuggestionRecord;
@@ -83,10 +84,11 @@ export const SuggestionCard: React.FC<SuggestionCardProps> = ({
             {(suggestion.author?.display_name || suggestion.author?.username || 'U')[0].toUpperCase()}
           </div>
           <div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-semibold text-xs text-cme-text-base">
                 {suggestion.author?.display_name || suggestion.author?.username || 'Unknown'}
               </span>
+              <LlmBadge model={suggestion.llm_model} />
               <span className="text-[10px] text-cme-text-muted">proposed an edit</span>
             </div>
             <span className="text-[10px] text-cme-text-muted font-mono">

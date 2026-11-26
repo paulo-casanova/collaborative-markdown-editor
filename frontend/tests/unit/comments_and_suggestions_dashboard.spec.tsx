@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { CommentsDashboardView } from '../../src/components/review/CommentsDashboardView';
 import { SuggestionsDashboardView } from '../../src/components/review/SuggestionsDashboardView';
+import { CommentCard } from '../../src/components/review/CommentCard';
+import { SuggestionCard } from '../../src/components/review/SuggestionCard';
 import { TaskDashboardPage } from '../../src/pages/TaskDashboardPage';
 import { Sidebar } from '../../src/components/layout/Sidebar';
 import * as reviewsApi from '../../src/api/reviews';
@@ -444,6 +446,109 @@ describe('Comments & Suggestions Dashboard Views and Navigation', () => {
       expect(html).toContain('data-testid="sidebar-tasks-link"');
       expect(html).toContain('Dashboard');
       expect(html).not.toContain('data-testid="sidebar-dashboard-unread-badge"');
+    });
+  });
+
+  describe('LLM Model Attribution in Comments and Suggestions', () => {
+    it('renders LLM model badge in CommentCard for AI-generated comment and AI-generated reply', () => {
+      const commentWithLlm: CommentRecord = {
+        id: 'c-llm-1',
+        document_id: 'doc-1',
+        parent_id: null,
+        author: { id: 'u-bot', username: 'ai_agent', display_name: 'AI Reviewer', avatar_color: '#8b5cf6' },
+        content: 'Consider breaking down this function into smaller helpers.',
+        status: 'OPEN',
+        anchor: null,
+        created_at: '2026-11-20T10:00:00Z',
+        updated_at: '2026-11-20T10:00:00Z',
+        llm_model: 'gpt-4o',
+        replies: [
+          {
+            id: 'c-llm-rep-1',
+            document_id: 'doc-1',
+            parent_id: 'c-llm-1',
+            author: { id: 'u-bot', username: 'ai_agent', display_name: 'AI Assistant', avatar_color: '#8b5cf6' },
+            content: 'Here is a suggested refactoring.',
+            status: 'OPEN',
+            anchor: null,
+            created_at: '2026-11-20T10:05:00Z',
+            updated_at: '2026-11-20T10:05:00Z',
+            llm_model: 'claude-3-5-sonnet',
+          },
+        ],
+      };
+
+      const html = renderToStaticMarkup(React.createElement(CommentCard, { comment: commentWithLlm }));
+      expect(html).toContain('data-testid="llm-model-badge"');
+      expect(html).toContain('gpt-4o');
+      expect(html).toContain('claude-3-5-sonnet');
+    });
+
+    it('does not render LLM model badge in CommentCard for human-generated comment and reply', () => {
+      const humanComment: CommentRecord = {
+        id: 'c-human-1',
+        document_id: 'doc-1',
+        parent_id: null,
+        author: { id: 'u-1', username: 'alice', display_name: 'Alice', avatar_color: '#3b82f6' },
+        content: 'Human comment from UI.',
+        status: 'OPEN',
+        anchor: null,
+        created_at: '2026-11-20T10:00:00Z',
+        updated_at: '2026-11-20T10:00:00Z',
+        llm_model: null,
+        replies: [
+          {
+            id: 'c-human-rep-1',
+            document_id: 'doc-1',
+            parent_id: 'c-human-1',
+            author: { id: 'u-2', username: 'bob', display_name: 'Bob', avatar_color: '#10b981' },
+            content: 'Human reply.',
+            status: 'OPEN',
+            anchor: null,
+            created_at: '2026-11-20T10:05:00Z',
+            updated_at: '2026-11-20T10:05:00Z',
+            llm_model: null,
+          },
+        ],
+      };
+
+      const html = renderToStaticMarkup(React.createElement(CommentCard, { comment: humanComment }));
+      expect(html).not.toContain('data-testid="llm-model-badge"');
+    });
+
+    it('renders LLM model badge in SuggestionCard for AI-generated suggestion', () => {
+      const llmSuggestion: SuggestionRecord = {
+        id: 's-llm-1',
+        document_id: 'doc-1',
+        author: { id: 'u-bot', username: 'ai_agent', display_name: 'AI Agent', avatar_color: '#8b5cf6' },
+        original_text: 'var x = 1;',
+        suggested_text: 'const x = 1;',
+        status: 'PENDING',
+        anchor: null,
+        created_at: '2026-11-20T10:00:00Z',
+        llm_model: 'gemini-1.5-pro',
+      };
+
+      const html = renderToStaticMarkup(React.createElement(SuggestionCard, { suggestion: llmSuggestion }));
+      expect(html).toContain('data-testid="llm-model-badge"');
+      expect(html).toContain('gemini-1.5-pro');
+    });
+
+    it('does not render LLM model badge in SuggestionCard for human-generated suggestion', () => {
+      const humanSuggestion: SuggestionRecord = {
+        id: 's-human-1',
+        document_id: 'doc-1',
+        author: { id: 'u-1', username: 'alice', display_name: 'Alice', avatar_color: '#3b82f6' },
+        original_text: 'foo',
+        suggested_text: 'bar',
+        status: 'PENDING',
+        anchor: null,
+        created_at: '2026-11-20T10:00:00Z',
+        llm_model: null,
+      };
+
+      const html = renderToStaticMarkup(React.createElement(SuggestionCard, { suggestion: humanSuggestion }));
+      expect(html).not.toContain('data-testid="llm-model-badge"');
     });
   });
 });

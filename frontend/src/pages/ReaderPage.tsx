@@ -80,6 +80,7 @@ import { useWorkspaceStore } from '../stores/workspaceStore';
 import { useThemeStore } from '../stores/themeStore';
 import { DialogSidecar } from '../components/dialog/DialogSidecar';
 import { ReviewSidebar } from '../components/review/ReviewSidebar';
+import { LlmBadge } from '../components/common/LlmBadge';
 import { useDialogStore } from '../stores/dialogStore';
 import {
   DocumentOutline,
@@ -185,6 +186,7 @@ export const ReaderSuggestionCard: React.FC<ReaderSuggestionCardProps> = ({
             {initials}
           </span>
           <span className="font-medium text-cme-text-base text-[11px] truncate max-w-[120px]">{authorName}</span>
+          <LlmBadge model={sugg.llm_model} />
           <span className="text-[10px] text-cme-text-muted whitespace-nowrap">
             • {new Date(sugg.created_at).toLocaleDateString()}
           </span>
@@ -1704,6 +1706,7 @@ export const ReaderPage: React.FC = () => {
                 {initials}
               </span>
               <span className="font-medium text-cme-text-base text-[11px] truncate max-w-[120px]">{authorName}</span>
+              <LlmBadge model={comment.llm_model} />
               <span className="text-cme-text-muted text-[10px] whitespace-nowrap">
                 • {new Date(comment.created_at).toLocaleDateString()}
               </span>
@@ -1820,8 +1823,9 @@ export const ReaderPage: React.FC = () => {
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-1.5 mb-0.5">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-medium text-cme-text-base text-[11px]">{rName}</span>
+                          <LlmBadge model={reply.llm_model} />
                           <span className="text-cme-text-muted text-[10px]">
                             {new Date(reply.created_at).toLocaleDateString()}
                           </span>
