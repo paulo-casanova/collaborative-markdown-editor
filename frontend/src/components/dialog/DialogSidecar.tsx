@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useReviewStore } from '../../stores/reviewStore';
 import * as reviewApi from '../../api/reviews';
 import { createQuoteSelector } from '../../review/textAnchoring';
@@ -817,7 +818,13 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
 
         {/* Close Sidecar */}
         <button
-          onClick={() => setDialogSidecarOpen(false)}
+          onClick={() => {
+            setDialogSidecarOpen(false);
+            const activeTabId = useWorkspaceStore.getState().activeTabId;
+            if (activeTabId && !activeTabId.startsWith('dir:') && activeTabId !== 'by-path') {
+              useWorkspaceStore.getState().setDocumentSidebarState(activeTabId, { agent: false });
+            }
+          }}
           className="p-1.5 rounded-lg text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-hover transition-colors shrink-0"
           title="Close AI Assistant Sidecar"
         >

@@ -129,7 +129,12 @@ export const AppShell: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         e.stopPropagation();
-        useUIStore.getState().toggleDialogSidecar();
+        const next = !useUIStore.getState().dialogSidecarOpen;
+        useUIStore.getState().setDialogSidecarOpen(next);
+        const activeTabId = useWorkspaceStore.getState().activeTabId;
+        if (activeTabId && !activeTabId.startsWith('dir:') && activeTabId !== 'by-path') {
+          useWorkspaceStore.getState().setDocumentSidebarState(activeTabId, { agent: next });
+        }
       } else if (
         (e.altKey && (e.key === 'p' || e.key === 'P')) ||
         ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'p' || e.key === 'P'))

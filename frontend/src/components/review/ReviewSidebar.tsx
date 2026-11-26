@@ -6,6 +6,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { useReviewStore } from '../../stores/reviewStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { CommentCard } from './CommentCard';
 import { SuggestionCard } from './SuggestionCard';
 import { TaskCard } from './TaskCard';
@@ -174,7 +175,13 @@ export const ReviewSidebar: React.FC<ReviewSidebarProps> = ({
         <button
           type="button"
           data-testid="close-review-sidebar"
-          onClick={() => setSidebarOpen(false)}
+          onClick={() => {
+            setSidebarOpen(false);
+            const activeTabId = useWorkspaceStore.getState().activeTabId;
+            if (activeTabId && !activeTabId.startsWith('dir:') && activeTabId !== 'by-path') {
+              useWorkspaceStore.getState().setDocumentSidebarState(activeTabId, { review: false });
+            }
+          }}
           className="p-1 rounded-md text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-hover"
           title="Close review panel"
         >

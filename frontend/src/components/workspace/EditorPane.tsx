@@ -24,7 +24,7 @@ import { fetchNodePermissions } from '../../api/permissions';
 import { DocumentRecord } from '../../types/document';
 import { fetchCurrentUser } from '../../api/auth';
 import { useUIStore } from '../../stores/uiStore';
-import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { useWorkspaceStore, DEFAULT_DOCUMENT_SIDEBAR_STATE } from '../../stores/workspaceStore';
 import { useReviewStore } from '../../stores/reviewStore';
 import { Badge } from '../common/Badge';
 import { CollaborativeEditor } from '../editor/CollaborativeEditor';
@@ -63,10 +63,24 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     toggleDialogSidecar,
     triggerRevealInFileTree,
   } = useUIStore();
-  const { updateTabMetadata, closeTab, closeAllTabs, outlineWidth, setOutlineWidth } = useWorkspaceStore();
+  const {
+    updateTabMetadata,
+    closeTab,
+    closeAllTabs,
+    outlineWidth,
+    setOutlineWidth,
+    setDocumentSidebarState,
+    touchDocumentSidebarState,
+    getDocumentSidebarState,
+  } = useWorkspaceStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [showOutline, setShowOutline] = useState<boolean>(false);
+
+  const sidebarState = useWorkspaceStore(
+    (s) => s.documentSidebarStates?.[documentId]
+  );
+  const showOutline = sidebarState?.toc ?? DEFAULT_DOCUMENT_SIDEBAR_STATE.toc;
+
   const [isResizingOutline, setIsResizingOutline] = useState<boolean>(false);
   const [editorInstance, setEditorInstance] = useState<any>(null);
   const [liveContent, setLiveContent] = useState<string | undefined>(undefined);
@@ -79,6 +93,16 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     setLiveContent(undefined);
     setCursorLine(1);
   }, [documentId]);
+
+  useEffect(() => {
+    if (!documentId || documentId === 'by-path' || documentId.startsWith('dir:')) return;
+    touchDocumentSidebarState(documentId);
+    if (isPrimary) {
+      const state = getDocumentSidebarState(documentId);
+      useReviewStore.getState().setSidebarOpen(state.review);
+      useUIStore.getState().setDialogSidecarOpen(state.agent);
+    }
+  }, [documentId, isPrimary, touchDocumentSidebarState, getDocumentSidebarState]);
 
   const handleOutlineResizeStart = useCallback(
     (e: React.MouseEvent) => {
@@ -954,7 +978,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
-              onClick={() => setShowOutline(!showOutline)}
+              onClick={() => setDocumentSidebarState(documentId, { toc: !showOutline })}
               className={`p-1.5 rounded-lg border transition-colors ${
                 showOutline
                   ? 'bg-cme-primary text-white border-cme-primary shadow-sm'
@@ -968,7 +992,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             </button>
 
             <button
-              onClick={() => setSidebarOpen(!isSidebarOpen)}
+              onClick={() => {
+                const next = !isSidebarOpen;
+                setSidebarOpen(next);
+                setDocumentSidebarState(documentId, { review: next });
+              }}
               className={`relative p-1.5 rounded-lg border transition-colors ${
                 isSidebarOpen
                   ? 'bg-cme-primary text-white border-cme-primary shadow-sm'
@@ -994,7 +1022,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             </button>
 
             <button
-              onClick={() => toggleDialogSidecar()}
+              onClick={() => {
+                const next = !dialogSidecarOpen;
+                toggleDialogSidecar();
+                setDocumentSidebarState(documentId, { agent: next });
+              }}
               className={`p-1.5 rounded-lg border transition-colors ${
                 dialogSidecarOpen
                   ? 'bg-cme-primary text-white border-cme-primary shadow-sm'
@@ -1220,7 +1252,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                 Table of Contents
               </span>
               <button
-                onClick={() => setShowOutline(false)}
+                onClick={() => setDocumentSidebarState(documentId, { toc: false })}
                 className="p-1 rounded-md hover:bg-cme-bg-hover text-cme-text-muted hover:text-cme-text-base transition-colors"
                 title="Close Table of Contents"
               >

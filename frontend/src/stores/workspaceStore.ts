@@ -14,6 +14,44 @@ export interface WorkspaceTab {
 
 export type SplitMode = 'none' | 'vertical' | 'horizontal';
 
+export interface DocumentSidebarState {
+  toc: boolean;          // Default: true (visible by default)
+  review: boolean;       // Default: true (CME standard)
+  agent: boolean;        // Default: false
+  lastAccessedAt: number;// Timestamp for LRU eviction
+}
+
+export const DEFAULT_DOCUMENT_SIDEBAR_STATE: Omit<DocumentSidebarState, 'lastAccessedAt'> = {
+  toc: true,
+  review: true,
+  agent: false,
+};
+
+export const MAX_DOCUMENT_SIDEBAR_ENTRIES = 100;
+
+export const pruneSidebarStates = (
+  states: Record<string, DocumentSidebarState>,
+  maxEntries = MAX_DOCUMENT_SIDEBAR_ENTRIES
+): Record<string, DocumentSidebarState> => {
+  const keys = Object.keys(states);
+  if (keys.length <= maxEntries) {
+    return states;
+  }
+  const sortedKeys = [...keys].sort(
+    (a, b) =>
+      (states[a]?.lastAccessedAt || 0) - (states[b]?.lastAccessedAt || 0) ||
+      a.localeCompare(b)
+  );
+  const keepKeys = new Set(sortedKeys.slice(sortedKeys.length - maxEntries));
+  const result: Record<string, DocumentSidebarState> = {};
+  for (const k of sortedKeys) {
+    if (keepKeys.has(k)) {
+      result[k] = states[k];
+    }
+  }
+  return result;
+};
+
 interface WorkspaceState {
   tabs: WorkspaceTab[];
   activeTabId: string | null;
@@ -23,6 +61,7 @@ interface WorkspaceState {
   outlineWidth: number; // in px, default 256
   maxOpenTabs: number; // default: 2
   userTabLimits: Record<string, number>;
+  documentSidebarStates: Record<string, DocumentSidebarState>;
 
   // Tab Actions
   openTab: (tab: Omit<WorkspaceTab, 'isPinned' | 'isDirty'>, activate?: boolean) => void;
@@ -38,6 +77,14 @@ interface WorkspaceState {
   setTabDirty: (tabId: string, dirty: boolean) => void;
   setMaxOpenTabs: (limit: number, userKey?: string) => void;
   loadUserTabLimit: (userKey?: string | null) => void;
+
+  // Document Sidebar Preferences & LRU Cache
+  getDocumentSidebarState: (documentId: string) => DocumentSidebarState;
+  setDocumentSidebarState: (
+    documentId: string,
+    patch: Partial<Omit<DocumentSidebarState, 'lastAccessedAt'>>
+  ) => void;
+  touchDocumentSidebarState: (documentId: string) => void;
 
   // Split-View & Layout Actions
   setSplitMode: (mode: SplitMode, secondaryId?: string | null) => void;
@@ -58,6 +105,7 @@ const workspaceStore = createStore<WorkspaceState>()(
       outlineWidth: 256,
       maxOpenTabs: 2,
       userTabLimits: {},
+      documentSidebarStates: {},
 
       openTab: (newTab, activate = true) => {
         if (!newTab.id || newTab.id === 'by-path') return;
@@ -88,6 +136,9 @@ const workspaceStore = createStore<WorkspaceState>()(
             tabs: updatedTabs,
             ...(activate ? { activeTabId: newTab.id } : {}),
           });
+          if (activate && newTab.id && newTab.id !== 'by-path' && !newTab.id.startsWith('dir:')) {
+            get().touchDocumentSidebarState(newTab.id);
+          }
         } else {
           // Insert tab (after pinned tabs, or at the end)
           const pinnedCount = tabs.filter((t) => t.isPinned).length;
@@ -175,6 +226,9 @@ const workspaceStore = createStore<WorkspaceState>()(
             secondaryTabId: nextSecondary,
             splitMode: nextSplitMode,
           });
+          if (activate && newTab.id && newTab.id !== 'by-path' && !newTab.id.startsWith('dir:')) {
+            get().touchDocumentSidebarState(newTab.id);
+          }
         }
       },
 
@@ -410,6 +464,59 @@ const workspaceStore = createStore<WorkspaceState>()(
       setActiveTabId: (tabId) => {
         if (!tabId || tabId === 'by-path') return;
         set({ activeTabId: tabId });
+        if (!tabId.startsWith('dir:')) {
+          get().touchDocumentSidebarState(tabId);
+        }
+      },
+
+      getDocumentSidebarState: (documentId) => {
+        if (!documentId || documentId === 'by-path' || documentId.startsWith('dir:')) {
+          return {
+            ...DEFAULT_DOCUMENT_SIDEBAR_STATE,
+            lastAccessedAt: Date.now(),
+          };
+        }
+        const { documentSidebarStates = {} } = get();
+        if (documentSidebarStates[documentId]) {
+          return documentSidebarStates[documentId];
+        }
+        return {
+          ...DEFAULT_DOCUMENT_SIDEBAR_STATE,
+          lastAccessedAt: Date.now(),
+        };
+      },
+
+      touchDocumentSidebarState: (documentId) => {
+        if (!documentId || documentId === 'by-path' || documentId.startsWith('dir:')) return;
+        const { documentSidebarStates = {} } = get();
+        const existing = documentSidebarStates[documentId] || {
+          ...DEFAULT_DOCUMENT_SIDEBAR_STATE,
+        };
+        const updated = {
+          ...documentSidebarStates,
+          [documentId]: {
+            ...existing,
+            lastAccessedAt: Date.now(),
+          },
+        };
+        set({ documentSidebarStates: pruneSidebarStates(updated) });
+      },
+
+      setDocumentSidebarState: (documentId, patch) => {
+        if (!documentId || documentId === 'by-path' || documentId.startsWith('dir:')) return;
+        const { documentSidebarStates = {} } = get();
+        const existing = documentSidebarStates[documentId] || {
+          ...DEFAULT_DOCUMENT_SIDEBAR_STATE,
+        };
+        const updated = {
+          ...documentSidebarStates,
+          [documentId]: {
+            ...existing,
+            ...patch,
+            lastAccessedAt: Date.now(),
+          },
+        };
+        set({ documentSidebarStates: pruneSidebarStates(updated) });
       },
 
       reorderTabs: (sourceIndex, targetIndex) => {
@@ -499,6 +606,7 @@ const workspaceStore = createStore<WorkspaceState>()(
         outlineWidth: state.outlineWidth,
         maxOpenTabs: state.maxOpenTabs || 2,
         userTabLimits: state.userTabLimits || {},
+        documentSidebarStates: state.documentSidebarStates || {},
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
@@ -518,6 +626,9 @@ const workspaceStore = createStore<WorkspaceState>()(
             state.maxOpenTabs = 2;
           }
           state.userTabLimits = state.userTabLimits || {};
+          if (!state.documentSidebarStates || typeof state.documentSidebarStates !== 'object') {
+            state.documentSidebarStates = {};
+          }
         }
       },
     }

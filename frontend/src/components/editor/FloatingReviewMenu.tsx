@@ -4,6 +4,7 @@ import { MessageSquare, GitPullRequest, Sparkles } from 'lucide-react';
 import { useReviewStore } from '../../stores/reviewStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { createDualAnchor } from '../../review/textAnchoring';
 import { CmeCollabProvider } from '../../api/collabProvider';
 
@@ -175,6 +176,9 @@ export const FloatingReviewMenu: React.FC<FloatingReviewMenuProps> = ({
       line_start: lineStart,
     });
     useUIStore.getState().setDialogSidecarOpen(true);
+    if (documentId && !documentId.startsWith('dir:') && documentId !== 'by-path') {
+      useWorkspaceStore.getState().setDocumentSidebarState(documentId, { agent: true });
+    }
     setPosition(null);
   };
 
