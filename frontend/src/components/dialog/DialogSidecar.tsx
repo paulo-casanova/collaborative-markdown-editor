@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   MessageSquare,
   Plus,
@@ -571,6 +571,54 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
 
   const currentDialog = dialogs.find((d) => d.id === activeDialogId);
 
+  type TimelineItem =
+    | { kind: 'message'; data: (typeof messages)[0]; timestamp: number }
+    | { kind: 'action'; data: (typeof agentActions)[0]; timestamp: number }
+    | { kind: 'diff'; data: (typeof diffProposals)[0]; timestamp: number };
+
+  const timelineItems = useMemo<TimelineItem[]>(() => {
+    if (!activeDialogId || !currentDialog) {
+      return [];
+    }
+
+    const items: TimelineItem[] = [];
+
+    for (const m of messages) {
+      items.push({
+        kind: 'message',
+        data: m,
+        timestamp: new Date(m.created_at).getTime() || 0,
+      });
+    }
+
+    for (const act of agentActions) {
+      items.push({
+        kind: 'action',
+        data: act,
+        timestamp: act.timestamp || 0,
+      });
+    }
+
+    for (const dp of diffProposals) {
+      const ts =
+        dp.timestamp ||
+        parseInt(dp.id.replace('diff-', ''), 10) ||
+        0;
+      items.push({
+        kind: 'diff',
+        data: dp,
+        timestamp: ts,
+      });
+    }
+
+    return items.sort((a, b) => {
+      if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+      if (a.kind === 'message' && b.kind !== 'message') return -1;
+      if (a.kind !== 'message' && b.kind === 'message') return 1;
+      return 0;
+    });
+  }, [activeDialogId, currentDialog, messages, agentActions, diffProposals]);
+
   return (
     <aside
       className="relative flex-shrink-0 border-l border-cme-border-base bg-cme-bg-surface flex flex-col h-full shadow-lg z-20 select-text max-w-full"
@@ -947,49 +995,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
         {/* Render Conversation Timeline (Messages, Actions, and Diffs in Chronological Order) */}
         {activeDialogId &&
           currentDialog &&
-          React.useMemo(() => {
-          type TimelineItem =
-            | { kind: 'message'; data: (typeof messages)[0]; timestamp: number }
-            | { kind: 'action'; data: (typeof agentActions)[0]; timestamp: number }
-            | { kind: 'diff'; data: (typeof diffProposals)[0]; timestamp: number };
-
-          const items: TimelineItem[] = [];
-
-          for (const m of messages) {
-            items.push({
-              kind: 'message',
-              data: m,
-              timestamp: new Date(m.created_at).getTime() || 0,
-            });
-          }
-
-          for (const act of agentActions) {
-            items.push({
-              kind: 'action',
-              data: act,
-              timestamp: act.timestamp || 0,
-            });
-          }
-
-          for (const dp of diffProposals) {
-            const ts =
-              dp.timestamp ||
-              parseInt(dp.id.replace('diff-', ''), 10) ||
-              0;
-            items.push({
-              kind: 'diff',
-              data: dp,
-              timestamp: ts,
-            });
-          }
-
-          return items.sort((a, b) => {
-            if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
-            if (a.kind === 'message' && b.kind !== 'message') return -1;
-            if (a.kind !== 'message' && b.kind === 'message') return 1;
-            return 0;
-          });
-        }, [messages, agentActions, diffProposals]).map((item) => {
+          timelineItems.map((item) => {
           if (item.kind === 'action') {
             return (
               <AgentActionCard

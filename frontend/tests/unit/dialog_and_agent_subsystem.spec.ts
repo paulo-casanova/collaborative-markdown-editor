@@ -1312,4 +1312,49 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
     expect(html).toContain('Load earlier');
     expect(html).toContain('Load all');
   });
+
+  it('does not violate React Rules of Hooks (React error #300) when activeDialogId transitions to null', () => {
+    // 1. Initial render with active dialog
+    useDialogStore.setState({
+      activeDialogId: 'dlg-hook-test',
+      dialogs: [{ id: 'dlg-hook-test', title: 'Hook Test', document_id: 'doc-1', created_at: '', updated_at: '' }],
+      messages: [
+        { id: 'm1', dialog_id: 'dlg-hook-test', user_id: '', role: 'user', content: 'Prompt in dialog', created_at: new Date().toISOString() },
+      ],
+    });
+    const htmlWithDialog = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlWithDialog).toContain('Prompt in dialog');
+
+    // 2. Dialog is cleared / removed (e.g. dialog deleted or connection dropped)
+    useDialogStore.setState({
+      activeDialogId: null,
+      messages: [],
+    });
+    const htmlWithoutDialog = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlWithoutDialog).toContain('data-testid="no-dialog-selected-state"');
+
+    // 3. Re-select dialog
+    useDialogStore.setState({
+      activeDialogId: 'dlg-hook-test',
+      dialogs: [{ id: 'dlg-hook-test', title: 'Hook Test', document_id: 'doc-1', created_at: '', updated_at: '' }],
+      messages: [
+        { id: 'm1', dialog_id: 'dlg-hook-test', user_id: '', role: 'user', content: 'Prompt in dialog', created_at: new Date().toISOString() },
+      ],
+    });
+    const htmlReselected = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlReselected).toContain('Prompt in dialog');
+  });
+
+  it('ensures DialogSidecar does not contain React hooks conditionally placed inside JSX', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const source = fs.readFileSync(
+      path.resolve(__dirname, '../../src/components/dialog/DialogSidecar.tsx'),
+      'utf-8'
+    );
+
+    // Verify there are no React.useMemo calls inside JSX or conditional expressions
+    expect(source).not.toMatch(/React\.useMemo/);
+    expect(source).not.toMatch(/activeDialogId\s*&&\s*currentDialog\s*&&\s*useMemo/);
+  });
 });
