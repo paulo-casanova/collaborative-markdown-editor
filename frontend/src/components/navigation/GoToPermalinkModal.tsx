@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Link2, X, AlertCircle, ArrowRight, Loader2 } from 'lucide-react';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { fetchDocument, fetchDocumentByPath } from '../../api/documents';
+import { fetchDocument, fetchDocumentByPath, fetchDirectoryDashboard } from '../../api/documents';
 
 export interface ParsedPermalink {
   documentId?: string;
@@ -58,7 +58,10 @@ export function parsePermalinkInput(rawInput: string): ParsedPermalink | null {
     const params = new URLSearchParams(search);
     const byPath = params.get('path');
     if (byPath) {
-      return { path: byPath, mode, hash };
+      if (byPath.startsWith('dir:')) {
+        return { documentId: byPath, mode: 'documents', hash };
+      }
+      return { path: byPath.replace(/\/+$/, ''), mode, hash };
     }
   }
 
@@ -76,7 +79,11 @@ export function parsePermalinkInput(rawInput: string): ParsedPermalink | null {
   }
 
   // Clean relative path
-  const cleanPath = pathname.replace(/^\/?(documents|docs)\//, '').trim();
+  let cleanPath = pathname.replace(/^\/?(documents|docs)\//, '').trim();
+  if (cleanPath.startsWith('dir:')) {
+    return { documentId: cleanPath, mode: 'documents', hash };
+  }
+  cleanPath = cleanPath.replace(/\/+$/, '');
   if (cleanPath && !cleanPath.startsWith('http')) {
     return { path: cleanPath, mode, hash };
   }
@@ -135,8 +142,11 @@ export const GoToPermalinkModal: React.FC = () => {
 
       if (targetId && targetId.startsWith('dir:')) {
         isDirectory = true;
-        targetPath = targetId.replace(/^dir:/, '');
-        targetTitle = targetPath.split('/').pop() || 'Directory';
+        const raw = decodeURIComponent(targetId.replace(/^dir:/, '')).replace(/^\/+/, '').replace(/\/+$/, '');
+        targetPath = raw;
+        targetId = `dir:${raw}`;
+        const segments = raw.split('/').filter(Boolean);
+        targetTitle = segments.length > 0 ? segments[segments.length - 1] : 'Root';
       } else if (targetId) {
         // Resolve document metadata
         try {
@@ -149,15 +159,39 @@ export const GoToPermalinkModal: React.FC = () => {
           targetTitle = 'Document';
         }
       } else if (targetPath) {
-        // Resolve by path
-        const doc = await fetchDocumentByPath(targetPath);
-        targetId = doc.id;
-        targetTitle = doc.title || doc.path.replace(/\.(md|bundle)$/, '');
-        isBundle = doc.is_bundle;
+        const cleanTargetPath = decodeURIComponent(targetPath).replace(/^\/+/, '').replace(/\/+$/, '');
+        if (cleanTargetPath.startsWith('dir:')) {
+          isDirectory = true;
+          const raw = cleanTargetPath.replace(/^dir:/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+          targetPath = raw;
+          targetId = `dir:${raw}`;
+          const segments = raw.split('/').filter(Boolean);
+          targetTitle = segments.length > 0 ? segments[segments.length - 1] : 'Root';
+        } else {
+          try {
+            const doc = await fetchDocumentByPath(cleanTargetPath);
+            targetId = doc.id;
+            targetPath = doc.path;
+            targetTitle = doc.title || doc.path.replace(/\.(md|bundle)$/, '');
+            isBundle = doc.is_bundle;
+          } catch (docErr) {
+            // Check if it's a directory
+            try {
+              await fetchDirectoryDashboard(cleanTargetPath);
+              isDirectory = true;
+              targetId = `dir:${cleanTargetPath}`;
+              targetPath = cleanTargetPath;
+              const segments = cleanTargetPath.split('/').filter(Boolean);
+              targetTitle = segments.length > 0 ? segments[segments.length - 1] : 'Root';
+            } catch {
+              throw docErr;
+            }
+          }
+        }
       }
 
       if (!targetId) {
-        throw new Error('Document could not be resolved from the provided permalink.');
+        throw new Error('Document or directory could not be resolved from the provided permalink.');
       }
 
       const defaultMode = viewMode === 'read' || location.pathname.startsWith('/docs/') ? 'docs' : 'documents';
@@ -181,7 +215,7 @@ export const GoToPermalinkModal: React.FC = () => {
       handleClose();
       navigate(`/${effectiveMode}/${targetId}${hashPart}`);
     } catch (err: any) {
-      setError(err?.message || 'Document not found or invalid permalink.');
+      setError(err?.message || 'Document or directory not found or invalid permalink.');
     } finally {
       setLoading(false);
     }
@@ -231,7 +265,7 @@ export const GoToPermalinkModal: React.FC = () => {
 
           <div>
             <label className="block text-xs font-medium text-cme-text-base mb-1.5">
-              Permalink URL or Document ID
+              Permalink, Directory URL, or Path
             </label>
             <div className="relative">
               <input
@@ -239,7 +273,7 @@ export const GoToPermalinkModal: React.FC = () => {
                 type="text"
                 value={inputVal}
                 onChange={(e) => setInputVal(e.target.value)}
-                placeholder="e.g. http://localhost:8080/documents/... or UUID"
+                placeholder="e.g. /documents/... or UUID or dir:specs or specs"
                 className="w-full px-3.5 py-2.5 text-xs bg-cme-bg-base border border-cme-border-base rounded-xl text-cme-text-base placeholder-cme-text-muted focus:outline-none focus:border-cme-primary focus:ring-1 focus:ring-cme-primary font-mono transition-all"
                 data-testid="goto-permalink-input"
                 autoComplete="off"
@@ -247,7 +281,7 @@ export const GoToPermalinkModal: React.FC = () => {
               />
             </div>
             <p className="text-[11px] text-cme-text-muted mt-1.5">
-              Accepts full links (<code>http://...</code>), relative paths (<code>/documents/...</code>, <code>/docs/...</code>), or document UUIDs.
+              Accepts document permalinks, directory links (e.g. <code>/documents/dir:...</code>), relative paths, or UUIDs.
             </p>
           </div>
 

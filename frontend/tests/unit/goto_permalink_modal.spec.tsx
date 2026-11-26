@@ -83,6 +83,38 @@ describe('GoToPermalinkModal & parsePermalinkInput', () => {
       });
     });
 
+    it('parses dir: prefixed identifiers and relative directory paths', () => {
+      expect(parsePermalinkInput('dir:specs')).toEqual({
+        documentId: 'dir:specs',
+        mode: 'documents',
+        hash: '',
+      });
+
+      expect(parsePermalinkInput('/documents/dir:docs/architecture')).toEqual({
+        documentId: 'dir:docs/architecture',
+        mode: 'documents',
+        hash: '',
+      });
+
+      expect(parsePermalinkInput('http://localhost:8080/documents/by-path?path=dir:specs')).toEqual({
+        documentId: 'dir:specs',
+        mode: 'documents',
+        hash: '',
+      });
+
+      expect(parsePermalinkInput('/documents/by-path?path=specs')).toEqual({
+        path: 'specs',
+        mode: 'documents',
+        hash: '',
+      });
+
+      expect(parsePermalinkInput('specs/')).toEqual({
+        path: 'specs',
+        mode: undefined,
+        hash: '',
+      });
+    });
+
     it('returns null for empty or invalid input', () => {
       expect(parsePermalinkInput('')).toBeNull();
       expect(parsePermalinkInput('   ')).toBeNull();
@@ -159,6 +191,23 @@ describe('GoToPermalinkModal & parsePermalinkInput', () => {
       expect(tabs[0].id).toBe('doc-1');
       expect(tabs[1].id).toBe('doc-3');
       expect(useWorkspaceStore.getState().activeTabId).toBe('doc-3');
+    });
+
+    it('supports opening directory tabs via replaceActiveTab or openTab', () => {
+      const { replaceActiveTab } = useWorkspaceStore.getState();
+
+      replaceActiveTab({
+        id: 'dir:specs',
+        path: 'specs',
+        title: 'specs',
+        is_directory: true,
+      });
+
+      const tabs = useWorkspaceStore.getState().tabs;
+      expect(tabs).toHaveLength(1);
+      expect(tabs[0].id).toBe('dir:specs');
+      expect(tabs[0].is_directory).toBe(true);
+      expect(tabs[0].title).toBe('specs');
     });
   });
 });

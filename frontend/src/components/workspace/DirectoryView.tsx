@@ -26,6 +26,8 @@ import {
   Upload,
   Download,
   History,
+  Link2,
+  Check,
 } from 'lucide-react';
 import {
   fetchDirectoryDashboard,
@@ -80,6 +82,7 @@ export const DirectoryView: React.FC<DirectoryViewProps> = ({ path }) => {
 
   const [checkinTarget, setCheckinTarget] = useState<DirectoryDashboardItem | null>(null);
   const [historyTarget, setHistoryTarget] = useState<DirectoryDashboardItem | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const handleCheckoutItem = async (item: DirectoryDashboardItem) => {
     try {
@@ -494,6 +497,26 @@ export const DirectoryView: React.FC<DirectoryViewProps> = ({ path }) => {
           >
             <Shield className="w-3.5 h-3.5 text-blue-500" />
             <span>Permissions</span>
+          </button>
+
+          <button
+            onClick={() => {
+              const origin = typeof window !== 'undefined' ? window.location.origin : '';
+              const link = `${origin}/documents/dir:${cleanPath}`;
+              navigator.clipboard?.writeText(link);
+              setCopiedLink(true);
+              setTimeout(() => setCopiedLink(false), 2000);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-cme-border-base bg-cme-bg-base hover:bg-cme-bg-hover text-cme-text-base transition-colors"
+            title={copiedLink ? 'Directory link copied!' : 'Copy link to this directory'}
+            data-testid="dir-copy-link-btn"
+          >
+            {copiedLink ? (
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+            )}
+            <span>{copiedLink ? 'Copied!' : 'Copy Link'}</span>
           </button>
 
           <button

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useParams, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle } from 'lucide-react';
-import { fetchDocumentByPath } from '../api/documents';
+import { fetchDocumentByPath, fetchDirectoryDashboard } from '../api/documents';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { TabBar } from '../components/workspace/TabBar';
 import { EditorPane } from '../components/workspace/EditorPane';
@@ -43,12 +43,41 @@ export const EditorPage: React.FC = () => {
     error: errorByPath,
   } = useQuery({
     queryKey: ['doc-by-path', pathParam],
-    queryFn: () => {
+    queryFn: async () => {
       if (!pathParam) {
         return Promise.reject(new Error("Query parameter 'path' is required"));
       }
       const cleanPath = pathParam.split('#')[0].trim();
-      return fetchDocumentByPath(cleanPath);
+      if (cleanPath.startsWith('dir:')) {
+        const raw = cleanPath.replace(/^dir:/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+        const segs = raw.split('/').filter(Boolean);
+        return {
+          id: `dir:${raw}`,
+          path: raw,
+          title: segs.length > 0 ? segs[segs.length - 1] : 'Root',
+          is_directory: true,
+          is_bundle: false,
+        };
+      }
+      try {
+        const doc = await fetchDocumentByPath(cleanPath);
+        return doc;
+      } catch (docErr) {
+        try {
+          const norm = cleanPath.replace(/^\/+/, '').replace(/\/+$/, '');
+          await fetchDirectoryDashboard(norm);
+          const segs = norm.split('/').filter(Boolean);
+          return {
+            id: `dir:${norm}`,
+            path: norm,
+            title: segs.length > 0 ? segs[segs.length - 1] : 'Root',
+            is_directory: true,
+            is_bundle: false,
+          };
+        } catch {
+          throw docErr;
+        }
+      }
     },
     enabled: isByPath && Boolean(pathParam),
     retry: 1,
@@ -57,14 +86,16 @@ export const EditorPage: React.FC = () => {
   // When document is resolved by path, register tab and replace URL with real UUID
   useEffect(() => {
     if (isByPath && docByPath?.id) {
+      const isDir = Boolean((docByPath as any).is_directory);
       const hashPart = pathParam && pathParam.includes('#')
         ? `#${pathParam.split('#')[1].trim()}`
         : (location.hash || '');
       openTab({
         id: docByPath.id,
         path: docByPath.path,
-        title: docByPath.title || 'Document',
+        title: docByPath.title || (isDir ? 'Directory' : 'Document'),
         is_bundle: docByPath.is_bundle,
+        is_directory: isDir,
       });
       queryClient.invalidateQueries({ queryKey: ['workspace-tree'] });
       navigate(`/documents/${docByPath.id}${hashPart}`, { replace: true });

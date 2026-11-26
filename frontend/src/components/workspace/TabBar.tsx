@@ -341,20 +341,24 @@ export const TabBar: React.FC = () => {
             <span>Copy Document Path</span>
           </button>
 
-          {contextMenu.tab.id && !contextMenu.tab.id.startsWith('dir:') && (
+          {contextMenu.tab.id && (
             <button
               onClick={() => {
                 const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                const isDir = contextMenu.tab.is_directory || contextMenu.tab.id.startsWith('dir:');
                 const hash = typeof window !== 'undefined' && contextMenu.tab.id === activeTabId ? window.location.hash : '';
                 const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
-                navigator.clipboard?.writeText(`${origin}${baseDocRoute}/${contextMenu.tab.id}${hash}`);
+                const link = isDir
+                  ? `${origin}/documents/${contextMenu.tab.id}`
+                  : `${origin}${baseDocRoute}/${contextMenu.tab.id}${hash}`;
+                navigator.clipboard?.writeText(link);
                 setContextMenu(null);
               }}
               className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-cme-bg-hover text-cme-text-base text-left"
               data-testid="tab-copy-permalink-btn"
             >
               <Link2 className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Copy Permalink</span>
+              <span>{contextMenu.tab.is_directory || contextMenu.tab.id.startsWith('dir:') ? 'Copy Directory Link' : 'Copy Permalink'}</span>
             </button>
           )}
         </div>
