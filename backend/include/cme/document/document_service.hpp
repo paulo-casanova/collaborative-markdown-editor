@@ -755,6 +755,20 @@ public:
     );
 
     /**
+     * @brief Reconciles document full-text search vector and content in the document_search_index database table.
+     */
+    static Result<void> reconcile_document_search_index(
+        pqxx::transaction_base& tx,
+        const std::string& document_id,
+        std::string_view content
+    );
+
+    /**
+     * @brief Synchronously repopulates the document_search_index cache for all documents across the workspace.
+     */
+    Result<size_t> repopulate_search_index();
+
+    /**
      * @brief Asynchronously warms up document_links index on startup if the table is empty.
      */
     void start_link_index_warmup();

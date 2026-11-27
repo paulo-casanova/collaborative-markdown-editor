@@ -95,7 +95,7 @@ int main() {
     std::string team_id;
     {
         pqxx::work tx(conn_res->get());
-        tx.exec("DELETE FROM documents WHERE fs_path LIKE 'guides/%' OR fs_path LIKE 'docs/%' OR fs_path LIKE 'ops_dir/%' OR fs_path LIKE 'production_ops/%' OR fs_path LIKE 'standard_folder/%' OR fs_path LIKE 'Highway%';");
+        tx.exec("DELETE FROM documents WHERE fs_path LIKE 'guides/%' OR fs_path LIKE 'docs/%' OR fs_path LIKE 'specs/%' OR fs_path LIKE 'ops_dir/%' OR fs_path LIKE 'production_ops/%' OR fs_path LIKE 'standard_folder/%' OR fs_path LIKE 'Highway%';");
         tx.exec("DELETE FROM directory_metadata WHERE directory_path LIKE 'ops_dir%' OR directory_path LIKE 'production_ops%' OR directory_path LIKE 'standard_folder%' OR directory_path LIKE 'Highway%';");
         tx.exec("DELETE FROM permissions WHERE directory_path LIKE 'ops_dir%' OR directory_path LIKE 'production_ops%' OR directory_path LIKE 'standard_folder%' OR directory_path LIKE 'Highway%' OR (target_type = 'DIRECTORY' AND COALESCE(directory_path, '') = '');");
         tx.exec("DELETE FROM users WHERE username = 'doc_author';");
@@ -691,6 +691,39 @@ int main() {
 
         // Clean up test document
         http_curl("DELETE", base_url + "/api/v1/documents/" + search_test_doc_id, auth_header);
+
+        // Verify skipping binary documents during text search
+        {
+            std::string bin_content = "%PDF-1.4 binary content with BinaryContentKeyword999 and \x00\x01\x02 bytes";
+            auto b_resp = http_curl("POST", base_url + "/api/v1/workspaces/files?path=specs/UniqueBinDoc123.pdf", auth_header, bin_content);
+            assert(b_resp.status_code == 200 || b_resp.status_code == 201);
+            auto b_json = nlohmann::json::parse(b_resp.body);
+            std::string bin_doc_id = b_json["id"].get<std::string>();
+
+            // 1. Text search for content keyword in binary file -> MUST be skipped / empty
+            auto text_search_resp1 = http_curl("GET", base_url + "/api/v1/search?q=BinaryContentKeyword999", auth_header);
+            assert(text_search_resp1.status_code == 200);
+            auto text_search_json1 = nlohmann::json::parse(text_search_resp1.body);
+            assert(text_search_json1["results"].empty());
+
+            // 2. Text search for binary file title -> MUST be skipped in text search mode
+            auto text_search_resp2 = http_curl("GET", base_url + "/api/v1/search?q=UniqueBinDoc123", auth_header);
+            assert(text_search_resp2.status_code == 200);
+            auto text_search_json2 = nlohmann::json::parse(text_search_resp2.body);
+            assert(text_search_json2["results"].empty());
+
+            // 3. Title-only search for binary file title -> MUST find it
+            auto title_search_resp = http_curl("GET", base_url + "/api/v1/search?q=UniqueBinDoc123&title_only=true", auth_header);
+            assert(title_search_resp.status_code == 200);
+            auto title_search_json = nlohmann::json::parse(title_search_resp.body);
+            assert(!title_search_json["results"].empty());
+            assert(title_search_json["results"][0]["match_type"] == "title");
+            assert(title_search_json["results"][0]["title"] == "UniqueBinDoc123.pdf");
+
+            // Clean up binary test document
+            http_curl("DELETE", base_url + "/api/v1/documents/" + bin_doc_id, auth_header);
+            std::cout << "  - Verified binary documents are skipped in text search and preserved in title-only search.\n";
+        }
 
         // Issue #34 Test: Verify search snippet with multi-byte UTF-8 cut boundary and raw invalid byte resilience
         {

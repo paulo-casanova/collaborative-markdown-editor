@@ -221,6 +221,11 @@ Result<void> PersistenceWorker::flush_room(DocumentRoom& room) {
                     document::DocumentService::reconcile_document_links(
                         tx, room.document_id(), snapshot.content
                     );
+
+                    // Reconcile document search index with database
+                    document::DocumentService::reconcile_document_search_index(
+                        tx, room.document_id(), snapshot.content
+                    );
                 }
                 tx.commit();
             } catch (const std::exception& e) {

@@ -188,56 +188,58 @@ std::string to_lower_string(std::string_view s) {
     return res;
 }
 
+bool is_binary_path(std::string_view path) {
+    std::string lower_path = to_lower_string(path);
+    // Check known binary extensions (e.g. PDF, images, media, archives, office docs)
+    return (lower_path.ends_with(".pdf") ||
+            lower_path.ends_with(".png") ||
+            lower_path.ends_with(".jpg") ||
+            lower_path.ends_with(".jpeg") ||
+            lower_path.ends_with(".gif") ||
+            lower_path.ends_with(".webp") ||
+            lower_path.ends_with(".ico") ||
+            lower_path.ends_with(".bmp") ||
+            lower_path.ends_with(".tiff") ||
+            lower_path.ends_with(".tif") ||
+            lower_path.ends_with(".zip") ||
+            lower_path.ends_with(".tar") ||
+            lower_path.ends_with(".gz") ||
+            lower_path.ends_with(".tgz") ||
+            lower_path.ends_with(".bz2") ||
+            lower_path.ends_with(".xz") ||
+            lower_path.ends_with(".7z") ||
+            lower_path.ends_with(".rar") ||
+            lower_path.ends_with(".mp4") ||
+            lower_path.ends_with(".webm") ||
+            lower_path.ends_with(".mp3") ||
+            lower_path.ends_with(".wav") ||
+            lower_path.ends_with(".ogg") ||
+            lower_path.ends_with(".flac") ||
+            lower_path.ends_with(".avi") ||
+            lower_path.ends_with(".mov") ||
+            lower_path.ends_with(".mkv") ||
+            lower_path.ends_with(".bin") ||
+            lower_path.ends_with(".exe") ||
+            lower_path.ends_with(".dll") ||
+            lower_path.ends_with(".so") ||
+            lower_path.ends_with(".dylib") ||
+            lower_path.ends_with(".iso") ||
+            lower_path.ends_with(".doc") ||
+            lower_path.ends_with(".docx") ||
+            lower_path.ends_with(".xls") ||
+            lower_path.ends_with(".xlsx") ||
+            lower_path.ends_with(".ppt") ||
+            lower_path.ends_with(".pptx") ||
+            lower_path.ends_with(".woff") ||
+            lower_path.ends_with(".woff2") ||
+            lower_path.ends_with(".ttf") ||
+            lower_path.ends_with(".otf") ||
+            lower_path.ends_with(".eot"));
+}
+
 bool is_binary_document(const DocumentRecord& doc) {
     if (doc.is_bundle) return false;
-    std::string lower_path = to_lower_string(doc.path);
-    // Check known binary extensions (e.g. PDF, images, media, archives, office docs)
-    if (lower_path.ends_with(".pdf") ||
-        lower_path.ends_with(".png") ||
-        lower_path.ends_with(".jpg") ||
-        lower_path.ends_with(".jpeg") ||
-        lower_path.ends_with(".gif") ||
-        lower_path.ends_with(".webp") ||
-        lower_path.ends_with(".ico") ||
-        lower_path.ends_with(".bmp") ||
-        lower_path.ends_with(".tiff") ||
-        lower_path.ends_with(".tif") ||
-        lower_path.ends_with(".zip") ||
-        lower_path.ends_with(".tar") ||
-        lower_path.ends_with(".gz") ||
-        lower_path.ends_with(".tgz") ||
-        lower_path.ends_with(".bz2") ||
-        lower_path.ends_with(".xz") ||
-        lower_path.ends_with(".7z") ||
-        lower_path.ends_with(".rar") ||
-        lower_path.ends_with(".mp4") ||
-        lower_path.ends_with(".webm") ||
-        lower_path.ends_with(".mp3") ||
-        lower_path.ends_with(".wav") ||
-        lower_path.ends_with(".ogg") ||
-        lower_path.ends_with(".flac") ||
-        lower_path.ends_with(".avi") ||
-        lower_path.ends_with(".mov") ||
-        lower_path.ends_with(".mkv") ||
-        lower_path.ends_with(".bin") ||
-        lower_path.ends_with(".exe") ||
-        lower_path.ends_with(".dll") ||
-        lower_path.ends_with(".so") ||
-        lower_path.ends_with(".dylib") ||
-        lower_path.ends_with(".iso") ||
-        lower_path.ends_with(".doc") ||
-        lower_path.ends_with(".docx") ||
-        lower_path.ends_with(".xls") ||
-        lower_path.ends_with(".xlsx") ||
-        lower_path.ends_with(".ppt") ||
-        lower_path.ends_with(".pptx") ||
-        lower_path.ends_with(".woff") ||
-        lower_path.ends_with(".woff2") ||
-        lower_path.ends_with(".ttf") ||
-        lower_path.ends_with(".otf") ||
-        lower_path.ends_with(".eot")) {
-        return true;
-    }
+    if (is_binary_path(doc.path)) return true;
 
     // Check if content has null bytes or is not valid UTF-8
     if (doc.content.find('\0') != std::string::npos || !is_valid_utf8(doc.content)) {
@@ -245,6 +247,18 @@ bool is_binary_document(const DocumentRecord& doc) {
     }
 
     return false;
+}
+
+std::string escape_ilike_pattern(std::string_view query) {
+    std::string escaped;
+    escaped.reserve(query.size() * 2);
+    for (char c : query) {
+        if (c == '%' || c == '_' || c == '\\') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(c);
+    }
+    return escaped;
 }
 
 size_t levenshtein_distance(std::string_view s1, std::string_view s2) {
@@ -765,6 +779,7 @@ Result<DocumentRecord> DocumentService::create_document(
         reconcile_document_tags(tx, doc.id, req.content);
         reconcile_document_tasks(tx, doc.id, req.content);
         reconcile_document_links(tx, doc.id, req.content);
+        reconcile_document_search_index(tx, doc.id, req.content);
 
         tx.commit();
         return doc;
@@ -1571,6 +1586,7 @@ Result<DocumentRecord> DocumentService::update_document(
             reconcile_document_tags(tx, doc_id, final_content);
             reconcile_document_tasks(tx, doc_id, final_content);
             reconcile_document_links(tx, doc_id, final_content);
+            reconcile_document_search_index(tx, doc_id, final_content);
         }
 
         tx.commit();
@@ -1678,6 +1694,14 @@ Result<DocumentRecord> DocumentService::move_document(
 
         std::string created_at = up_rows[0][0].as<std::string>();
         std::string updated_at = up_rows[0][1].as<std::string>();
+
+        tx.exec_params(
+            "UPDATE document_search_index "
+            "SET tsv = setweight(to_tsvector('english', $2), 'A') || setweight(to_tsvector('english', left(content, 500000)), 'B') "
+            "WHERE document_id = $1::uuid;",
+            doc_id, target_title
+        );
+
         tx.commit();
 
         bool is_bundle = storage_->is_bundle(norm_new_path).value_or(false);
@@ -1816,6 +1840,7 @@ Result<std::vector<std::string>> DocumentService::update_referencing_wikilinks(
                 if (write_res.has_value()) {
                     updated_doc_ids.push_back(doc_id);
                     reconcile_document_links(tx, doc_id, updated_content);
+                    reconcile_document_search_index(tx, doc_id, updated_content);
                 }
             }
         }
@@ -1919,6 +1944,7 @@ Result<std::vector<std::string>> DocumentService::update_referencing_wikilinks_f
                 if (write_res.has_value()) {
                     updated_doc_ids.push_back(doc_id);
                     reconcile_document_links(tx, doc_id, updated_content);
+                    reconcile_document_search_index(tx, doc_id, updated_content);
                 }
             }
         }
@@ -2059,6 +2085,14 @@ Result<DocumentRecord> DocumentService::convert_document(
         );
         std::string created_at = up_rows[0][0].as<std::string>();
         std::string updated_at = up_rows[0][1].as<std::string>();
+
+        tx.exec_params(
+            "UPDATE document_search_index "
+            "SET tsv = setweight(to_tsvector('english', $2), 'A') || setweight(to_tsvector('english', left(content, 500000)), 'B') "
+            "WHERE document_id = $1::uuid;",
+            doc_id, title
+        );
+
         tx.commit();
 
         bool is_bundle_res = storage_->is_bundle(new_fs_path).value_or(false);
@@ -2319,6 +2353,11 @@ Result<DocumentRecord> DocumentService::upload_workspace_file(
             title,
             user.user_id
         );
+
+        if (is_md && !rows.empty()) {
+            reconcile_document_search_index(tx, rows[0][0].as<std::string>(), data);
+        }
+
         tx.commit();
 
         if (rows.empty()) {
@@ -2902,8 +2941,12 @@ Result<nlohmann::json> DocumentService::search_documents(
         std::string fs_path;
         std::string title;
         std::string updated_at;
+        std::string content;
+        bool is_indexed = false;
     };
     std::vector<CandidateDoc> candidates;
+
+    std::string escaped_query = escape_ilike_pattern(query);
 
     {
         auto conn_res = db_pool_->acquire();
@@ -2921,16 +2964,48 @@ Result<nlohmann::json> DocumentService::search_documents(
             }
             const auto& evaluator = *eval_res;
 
-            auto rows = tx.exec_params(
-                "SELECT id::text, fs_path, title, "
-                "       TO_CHAR(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
-                "       COALESCE(owner_user_id::text, ''), "
-                "       COALESCE(owner_team_id::text, '') "
-                "FROM documents "
-                "WHERE ($1 = '' OR starts_with(fs_path, $1)) "
-                "ORDER BY updated_at DESC;",
-                path_prefix
-            );
+            pqxx::result rows;
+            if (title_only) {
+                rows = tx.exec_params(
+                    "SELECT d.id::text, d.fs_path, d.title, "
+                    "       TO_CHAR(d.updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
+                    "       COALESCE(d.owner_user_id::text, ''), "
+                    "       COALESCE(d.owner_team_id::text, ''), "
+                    "       '' AS content, "
+                    "       FALSE AS is_indexed "
+                    "FROM documents d "
+                    "WHERE ($1 = '' OR starts_with(d.fs_path, $1)) "
+                    "  AND d.fs_path NOT LIKE '.trash/%' "
+                    "  AND d.title ILIKE '%' || $2 || '%' ESCAPE '\\' "
+                    "ORDER BY d.updated_at DESC;",
+                    path_prefix,
+                    escaped_query
+                );
+            } else {
+                rows = tx.exec_params(
+                    "SELECT d.id::text, d.fs_path, d.title, "
+                    "       TO_CHAR(d.updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
+                    "       COALESCE(d.owner_user_id::text, ''), "
+                    "       COALESCE(d.owner_team_id::text, ''), "
+                    "       COALESCE(s.content, '') AS content, "
+                    "       (s.document_id IS NOT NULL) AS is_indexed "
+                    "FROM documents d "
+                    "LEFT JOIN document_search_index s ON s.document_id = d.id "
+                    "WHERE ($1 = '' OR starts_with(d.fs_path, $1)) "
+                    "  AND d.fs_path NOT LIKE '.trash/%' "
+                    "  AND ( "
+                    "      d.title ILIKE '%' || $2 || '%' ESCAPE '\\' "
+                    "      OR d.fs_path ILIKE '%' || $2 || '%' ESCAPE '\\' "
+                    "      OR (s.tsv @@ plainto_tsquery('english', $3)) "
+                    "      OR (s.content ILIKE '%' || $2 || '%' ESCAPE '\\') "
+                    "      OR (s.document_id IS NULL) "
+                    "  ) "
+                    "ORDER BY d.updated_at DESC;",
+                    path_prefix,
+                    escaped_query,
+                    query
+                );
+            }
 
             for (const auto& r : rows) {
                 std::string doc_id = r[0].as<std::string>();
@@ -2939,6 +3014,13 @@ Result<nlohmann::json> DocumentService::search_documents(
                 std::string updated_at = r[3].as<std::string>();
                 std::string owner_u = r[4].as<std::string>();
                 std::string owner_t = r[5].as<std::string>();
+                std::string content = r[6].as<std::string>();
+                bool is_indexed = r[7].as<bool>();
+
+                // When performing text search (not title_only), skip binary documents
+                if (!title_only && is_binary_path(fs_path)) {
+                    continue;
+                }
 
                 auto access = evaluator.evaluate_document(doc_id, fs_path, owner_u, owner_t);
                 if (access < db::AccessLevel::Read) {
@@ -2949,7 +3031,9 @@ Result<nlohmann::json> DocumentService::search_documents(
                     .id = std::move(doc_id),
                     .fs_path = std::move(fs_path),
                     .title = std::move(title),
-                    .updated_at = std::move(updated_at)
+                    .updated_at = std::move(updated_at),
+                    .content = std::move(content),
+                    .is_indexed = is_indexed
                 });
             }
         } catch (const std::exception& e) {
@@ -2977,6 +3061,11 @@ Result<nlohmann::json> DocumentService::search_documents(
             break;
         }
 
+        // When performing text search (not title_only), skip binary documents
+        if (!title_only && is_binary_path(doc.fs_path)) {
+            continue;
+        }
+
         std::string ltitle = to_lower(doc.title);
         std::string snippet;
         std::string match_type;
@@ -2990,47 +3079,77 @@ Result<nlohmann::json> DocumentService::search_documents(
                 match_type = "path";
                 snippet = "Matched path: " + doc.fs_path;
             } else {
-                auto raw_res = storage_->read_file(doc.fs_path);
-                if (raw_res.has_value()) {
-                    const auto& content = raw_res.value();
-                    std::string lcontent = to_lower(content);
-                    auto pos = lcontent.find(lq);
-                    if (pos != std::string::npos) {
-                        match_type = "content";
-                        size_t start = pos > 35 ? pos - 35 : 0;
-                        while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                            start--;
-                        }
-                        while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                            start++;
-                        }
-
-                        size_t end = std::min(content.size(), pos + lq.size() + 35);
-                        while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
-                            end++;
-                        }
-
-                        size_t back = end;
-                        while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
-                            back--;
-                        }
-                        if (back > start) {
-                            unsigned char lead = static_cast<unsigned char>(content[back - 1]);
-                            size_t needed = 0;
-                            if ((lead & 0xE0) == 0xC0) needed = 1;
-                            else if ((lead & 0xF0) == 0xE0) needed = 2;
-                            else if ((lead & 0xF8) == 0xF0) needed = 3;
-                            if (needed > 0 && (end - back) < needed) {
-                                end = back - 1;
-                            }
-                        }
-
-                        std::string sub = content.substr(start, end - start);
-                        for (auto& ch : sub) {
-                            if (ch == '\n' || ch == '\r') ch = ' ';
-                        }
-                        snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
+                std::string content = doc.content;
+                if (!doc.is_indexed || content.empty()) {
+                    if (is_binary_path(doc.fs_path)) {
+                        continue;
                     }
+                    bool is_bundle = storage_->is_bundle(doc.fs_path).value_or(false);
+                    std::string read_path = is_bundle ? (doc.fs_path + "/index.md") : doc.fs_path;
+                    auto raw_res = storage_->read_file(read_path);
+                    if (raw_res.has_value()) {
+                        content = std::move(raw_res.value());
+                    }
+                }
+
+                // Skip files that contain null bytes or invalid UTF-8
+                if (content.find('\0') != std::string::npos || !is_valid_utf8(content)) {
+                    continue;
+                }
+
+                std::string lcontent = to_lower(content);
+                auto pos = lcontent.find(lq);
+
+                // If exact substring not found, check if stemmed query words match (for FTS matches)
+                if (pos == std::string::npos && doc.is_indexed) {
+                    std::istringstream iss(query);
+                    std::string word;
+                    while (iss >> word) {
+                        if (word.size() >= 3) {
+                            pos = lcontent.find(to_lower(word));
+                            if (pos != std::string::npos) break;
+                        }
+                    }
+                    if (pos == std::string::npos && !content.empty()) {
+                        pos = 0;
+                    }
+                }
+
+                if (pos != std::string::npos) {
+                    match_type = "content";
+                    size_t start = pos > 35 ? pos - 35 : 0;
+                    while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                        start--;
+                    }
+                    while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                        start++;
+                    }
+
+                    size_t end = std::min(content.size(), pos + lq.size() + 35);
+                    while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
+                        end++;
+                    }
+
+                    size_t back = end;
+                    while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
+                        back--;
+                    }
+                    if (back > start) {
+                        unsigned char lead = static_cast<unsigned char>(content[back - 1]);
+                        size_t needed = 0;
+                        if ((lead & 0xE0) == 0xC0) needed = 1;
+                        else if ((lead & 0xF0) == 0xE0) needed = 2;
+                        else if ((lead & 0xF8) == 0xF0) needed = 3;
+                        if (needed > 0 && (end - back) < needed) {
+                            end = back - 1;
+                        }
+                    }
+
+                    std::string sub = content.substr(start, end - start);
+                    for (auto& ch : sub) {
+                        if (ch == '\n' || ch == '\r') ch = ' ';
+                    }
+                    snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
                 }
             }
         }
@@ -4946,6 +5065,108 @@ Result<size_t> DocumentService::repopulate_links_index() {
     }
 }
 
+Result<void> DocumentService::reconcile_document_search_index(
+    pqxx::transaction_base& tx,
+    const std::string& document_id,
+    std::string_view content
+) {
+    if (document_id.empty()) {
+        return {};
+    }
+
+    // Skip indexing if content contains null bytes or is not valid UTF-8
+    if (content.find('\0') != std::string_view::npos || !is_valid_utf8(content)) {
+        try {
+            tx.exec_params(
+                "DELETE FROM document_search_index WHERE document_id = $1::uuid;",
+                document_id
+            );
+        } catch (const std::exception& e) {
+            std::cerr << "[WARN] [SEARCH] Failed to remove binary document from search index: " << e.what() << "\n";
+        }
+        return {};
+    }
+
+    try {
+        std::string safe_content;
+        if (content.size() > 2 * 1024 * 1024) {
+            safe_content = std::string(content.substr(0, 2 * 1024 * 1024));
+        } else {
+            safe_content = std::string(content);
+        }
+
+        tx.exec_params(
+            "INSERT INTO document_search_index (document_id, content, tsv) "
+            "VALUES ("
+            "    $1::uuid, "
+            "    $2, "
+            "    setweight(to_tsvector('english', COALESCE((SELECT title FROM documents WHERE id = $1::uuid), '')), 'A') || "
+            "    setweight(to_tsvector('english', left($2, 500000)), 'B') "
+            ") "
+            "ON CONFLICT (document_id) DO UPDATE SET "
+            "    content = EXCLUDED.content, "
+            "    tsv = EXCLUDED.tsv;",
+            document_id,
+            safe_content
+        );
+        return {};
+    } catch (const std::exception& e) {
+        std::cerr << "[ERROR] [SEARCH] reconcile_document_search_index failed for doc "
+                  << document_id << ": " << e.what() << "\n";
+        return std::unexpected(ErrorCode::DatabaseError);
+    }
+}
+
+Result<size_t> DocumentService::repopulate_search_index() {
+    if (!storage_ || !db_pool_) {
+        return std::unexpected(ErrorCode::DatabaseError);
+    }
+
+    auto conn_res = db_pool_->acquire();
+    if (!conn_res.has_value()) {
+        return std::unexpected(conn_res.error());
+    }
+
+    size_t indexed_count = 0;
+    try {
+        std::vector<std::pair<std::string, std::string>> docs;
+        {
+            pqxx::read_transaction rtx(conn_res->get());
+            auto rows = rtx.exec(
+                "SELECT d.id::text, d.fs_path "
+                "FROM documents d "
+                "LEFT JOIN document_search_index s ON s.document_id = d.id "
+                "WHERE d.fs_path NOT LIKE '.trash/%' AND s.document_id IS NULL;"
+            );
+            for (const auto& r : rows) {
+                docs.emplace_back(r[0].as<std::string>(), r[1].as<std::string>());
+            }
+        }
+
+        for (const auto& [doc_id, fs_path] : docs) {
+            if (is_binary_path(fs_path)) continue;
+
+            bool is_bundle = fs_path.ends_with(".bundle") || (storage_ && storage_->is_bundle(fs_path).value_or(false));
+            std::string content_file = is_bundle ? (fs_path + "/index.md") : fs_path;
+            auto content_res = storage_->read_file(content_file);
+            if (!content_res.has_value()) continue;
+
+            const std::string& content = content_res.value();
+            if (content.find('\0') != std::string::npos || !is_valid_utf8(content)) continue;
+
+            pqxx::work tx(conn_res->get());
+            reconcile_document_search_index(tx, doc_id, content);
+            tx.commit();
+            indexed_count++;
+        }
+
+        return indexed_count;
+    } catch (const std::exception& e) {
+        std::cerr << "[ERROR] [SEARCH] repopulate_search_index failed: " << e.what() << "\n";
+        return std::unexpected(ErrorCode::DatabaseError);
+    }
+}
+
 void DocumentService::start_link_index_warmup() {
     if (!storage_ || !db_pool_) return;
 
@@ -4957,38 +5178,55 @@ void DocumentService::start_link_index_warmup() {
                 return;
             }
 
-            bool needs_warmup = false;
+            bool needs_links_warmup = false;
+            bool needs_search_warmup = false;
             {
                 pqxx::read_transaction rtx(conn_res->get());
                 auto l_cnt = rtx.exec("SELECT COUNT(*) FROM document_links;");
+                auto s_cnt = rtx.exec("SELECT COUNT(*) FROM document_search_index;");
                 auto d_cnt = rtx.exec("SELECT COUNT(*) FROM documents WHERE fs_path NOT LIKE '.trash/%';");
                 int64_t links_count = l_cnt.empty() ? 0 : l_cnt[0][0].as<int64_t>();
+                int64_t search_count = s_cnt.empty() ? 0 : s_cnt[0][0].as<int64_t>();
                 int64_t docs_count = d_cnt.empty() ? 0 : d_cnt[0][0].as<int64_t>();
                 if (links_count == 0 && docs_count > 0) {
-                    needs_warmup = true;
+                    needs_links_warmup = true;
+                }
+                if (search_count == 0 && docs_count > 0) {
+                    needs_search_warmup = true;
                 }
             }
 
-            if (!needs_warmup) {
-                return;
+            if (needs_links_warmup) {
+                std::cout << "[INFO] [LINKS] Document links cache is empty. Starting background indexing...\n";
+                auto start_time = std::chrono::steady_clock::now();
+                auto res = repopulate_links_index();
+                auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_time
+                ).count();
+                if (res.has_value()) {
+                    std::cout << "[INFO] [LINKS] Background indexing complete: scanned "
+                              << res.value() << " document(s) in " << elapsed_ms << "ms.\n";
+                } else {
+                    std::cerr << "[WARN] [LINKS] Background indexing failed.\n";
+                }
             }
 
-            std::cout << "[INFO] [LINKS] Document links cache is empty. Starting background indexing...\n";
-            auto start_time = std::chrono::steady_clock::now();
-
-            auto res = repopulate_links_index();
-            auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - start_time
-            ).count();
-
-            if (res.has_value()) {
-                std::cout << "[INFO] [LINKS] Background indexing complete: scanned "
-                          << res.value() << " document(s) in " << elapsed_ms << "ms.\n";
-            } else {
-                std::cerr << "[WARN] [LINKS] Background indexing failed.\n";
+            if (needs_search_warmup) {
+                std::cout << "[INFO] [SEARCH] Document search index is empty. Starting background indexing...\n";
+                auto start_time = std::chrono::steady_clock::now();
+                auto res = repopulate_search_index();
+                auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_time
+                ).count();
+                if (res.has_value()) {
+                    std::cout << "[INFO] [SEARCH] Background search indexing complete: indexed "
+                              << res.value() << " document(s) in " << elapsed_ms << "ms.\n";
+                } else {
+                    std::cerr << "[WARN] [SEARCH] Background search indexing failed.\n";
+                }
             }
         } catch (const std::exception& e) {
-            std::cerr << "[ERROR] [LINKS] Warmup thread failed: " << e.what() << "\n";
+            std::cerr << "[ERROR] Warmup thread failed: " << e.what() << "\n";
         }
     }).detach();
 }
