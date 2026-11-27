@@ -183,8 +183,8 @@ export function formatMarkdownTable(data: TableData): string {
   const headerLine = `| ${headerParts.join(' | ')} |`;
 
   // Delimiter row
-  const delimParts = data.alignments.map((align, c) =>
-    formatDelimiterCell(align || 'left', colWidths[c])
+  const delimParts = Array.from({ length: colCount }, (_, c) =>
+    formatDelimiterCell(data.alignments[c] || 'left', colWidths[c])
   );
   const delimLine = `| ${delimParts.join(' | ')} |`;
 
@@ -254,7 +254,10 @@ export function addColumn(data: TableData, atIndex?: number, headerName?: string
   const newHeaders = [...data.headers];
   newHeaders.splice(insertIndex, 0, name);
 
-  const newAlignments = [...data.alignments];
+  const newAlignments: ('left' | 'center' | 'right')[] = Array.from(
+    { length: data.headers.length },
+    (_, c) => data.alignments[c] || 'left'
+  );
   newAlignments.splice(insertIndex, 0, 'left');
 
   const newRows = data.rows.map((row) => {
@@ -275,7 +278,11 @@ export function deleteColumn(data: TableData, colIndex: number): TableData {
   if (colIndex < 0 || colIndex >= data.headers.length) return data;
 
   const newHeaders = data.headers.filter((_, c) => c !== colIndex);
-  const newAlignments = data.alignments.filter((_, c) => c !== colIndex);
+  const currentAlignments: ('left' | 'center' | 'right')[] = Array.from(
+    { length: data.headers.length },
+    (_, c) => data.alignments[c] || 'left'
+  );
+  const newAlignments = currentAlignments.filter((_, c) => c !== colIndex);
   const newRows = data.rows.map((row) => row.filter((_, c) => c !== colIndex));
 
   return {
@@ -291,7 +298,10 @@ export function setColumnAlignment(
   align: 'left' | 'center' | 'right'
 ): TableData {
   if (colIndex < 0 || colIndex >= data.headers.length) return data;
-  const newAlignments = [...data.alignments];
+  const newAlignments: ('left' | 'center' | 'right')[] = Array.from(
+    { length: data.headers.length },
+    (_, c) => data.alignments[c] || 'left'
+  );
   newAlignments[colIndex] = align;
   return { ...data, alignments: newAlignments };
 }
@@ -309,7 +319,11 @@ export function moveColumn(
   const [movedHeader] = newHeaders.splice(colIndex, 1);
   newHeaders.splice(targetIndex, 0, movedHeader);
 
-  const newAlignments = [...data.alignments];
+  const currentAlignments: ('left' | 'center' | 'right')[] = Array.from(
+    { length: data.headers.length },
+    (_, c) => data.alignments[c] || 'left'
+  );
+  const newAlignments = [...currentAlignments];
   const [movedAlign] = newAlignments.splice(colIndex, 1);
   newAlignments.splice(targetIndex, 0, movedAlign);
 

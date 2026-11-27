@@ -1694,19 +1694,22 @@ export class TableBlockWidget extends WidgetType {
       const th = document.createElement('th');
       const align = tableData.alignments[colIdx] || 'left';
       th.className = `px-3 ${
-        this.isEditable ? 'pt-7 pb-2' : 'py-2'
+        this.isEditable ? 'pt-7 pb-2 min-w-[130px]' : 'py-2'
       } text-xs font-semibold tracking-wider border-r border-cme-border-base/40 last:border-r-0 relative group/col whitespace-nowrap align-bottom`;
       th.style.textAlign = align;
 
       // Flex wrapper for content
       const colWrapper = document.createElement('div');
       colWrapper.className = 'flex items-center min-w-0';
+      colWrapper.style.justifyContent =
+        align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start';
 
       // Header text container (interactive cell)
       const contentSpan = document.createElement('div');
       contentSpan.className = this.isEditable
         ? 'flex-1 min-h-[1.25rem] cursor-text whitespace-nowrap'
         : 'flex-1 min-h-[1.25rem] select-text whitespace-nowrap';
+      contentSpan.style.textAlign = align;
       contentSpan.dataset.raw = header;
       renderCellContent(contentSpan, header, view, this.docPath);
       if (this.isEditable) {
@@ -1716,10 +1719,13 @@ export class TableBlockWidget extends WidgetType {
       th.appendChild(colWrapper);
 
       if (this.isEditable) {
-        // Column controls (hover visible floating overlay with solid opaque background above title, lined up on left)
+        // Column controls (hover visible floating overlay with solid opaque background above title, lined up on left or right for last column)
         const colControls = document.createElement('div');
+        const isRightmost = colIdx === colCount - 1 && colCount > 1;
         colControls.className =
-          'cme-col-controls opacity-0 group-hover/col:opacity-100 pointer-events-none group-hover/col:pointer-events-auto absolute left-2 top-1.5 flex items-center gap-0.5 bg-cme-bg-surface border border-cme-border-strong shadow-md rounded-lg px-1 py-0.5 transition-opacity z-20';
+          `cme-col-controls opacity-0 group-hover/col:opacity-100 pointer-events-none group-hover/col:pointer-events-auto absolute ${
+            isRightmost ? 'right-2' : 'left-2'
+          } top-1.5 flex items-center gap-0.5 bg-cme-bg-surface border border-cme-border-strong shadow-md rounded-lg px-1 py-0.5 transition-opacity z-20`;
         colControls.style.backgroundColor = 'var(--cme-bg-surface)';
         colControls.style.borderColor = 'var(--cme-border-strong)';
 
