@@ -166,6 +166,24 @@ export const TabBar: React.FC = () => {
           const isActive = tab.id === activeTabId;
           const isSecondary = splitMode !== 'none' && tab.id === secondaryTabId;
           const isDraggingOver = dragOverIndex === idx;
+          const paneBadge =
+            splitMode === 'vertical'
+              ? isActive && isSecondary
+                ? 'L·R'
+                : isActive
+                ? 'L'
+                : isSecondary
+                ? 'R'
+                : null
+              : splitMode === 'horizontal'
+              ? isActive && isSecondary
+                ? 'T·B'
+                : isActive
+                ? 'T'
+                : isSecondary
+                ? 'B'
+                : null
+              : null;
 
           return (
             <div
@@ -180,7 +198,9 @@ export const TabBar: React.FC = () => {
               className={`group flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg cursor-pointer transition-all border max-w-[200px] truncate ${
                 isDraggingOver ? 'border-cme-primary border-dashed' : ''
               } ${
-                isActive
+                isActive && isSecondary
+                  ? 'bg-cme-bg-base border-cme-primary/50 text-cme-text-base font-medium shadow-sm'
+                  : isActive
                   ? 'bg-cme-bg-base border-cme-border-base text-cme-text-base font-medium shadow-sm'
                   : isSecondary
                   ? 'bg-cme-primary/10 border-cme-primary/30 text-cme-primary'
@@ -202,6 +222,33 @@ export const TabBar: React.FC = () => {
 
               {/* Title */}
               <span className="truncate flex-1 text-xs">{tab.title || tab.path}</span>
+
+              {/* Split Pane Badge */}
+              {paneBadge && (
+                <span
+                  className={`px-1 py-0.5 text-[9px] font-semibold rounded flex-shrink-0 leading-none ${
+                    isSecondary
+                      ? 'bg-cme-primary/15 text-cme-primary'
+                      : 'bg-cme-bg-subtle text-cme-text-muted'
+                  }`}
+                  title={
+                    isActive && isSecondary
+                      ? splitMode === 'vertical'
+                        ? 'Open in both Left and Right panes'
+                        : 'Open in both Top and Bottom panes'
+                      : isActive
+                      ? splitMode === 'vertical'
+                        ? 'Open in Left pane'
+                        : 'Open in Top pane'
+                      : splitMode === 'vertical'
+                      ? 'Open in Right pane'
+                      : 'Open in Bottom pane'
+                  }
+                  data-testid={`tab-pane-badge-${tab.id}`}
+                >
+                  {paneBadge}
+                </span>
+              )}
 
               {/* Dirty Indicator */}
               {tab.isDirty && (

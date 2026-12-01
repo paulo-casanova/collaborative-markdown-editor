@@ -153,16 +153,48 @@ const workspaceStore = createStore<WorkspaceState>()(
           // Enforce maxOpenTabs limit
           const limit = Math.max(1, maxOpenTabs || 2);
           while (updatedTabs.length > limit) {
-            // Priority 1: unpinned tab that is neither newTab nor activeTabId
             let candidateIdx = -1;
-            for (let i = updatedTabs.length - 1; i >= 0; i--) {
-              if (
-                updatedTabs[i].id !== newTab.id &&
-                !updatedTabs[i].isPinned &&
-                updatedTabs[i].id !== activeTabId
-              ) {
-                candidateIdx = i;
-                break;
+            const protectSecondary = splitMode !== 'none' && Boolean(secondaryTabId);
+
+            if (protectSecondary) {
+              // Priority 1a (split mode): unpinned tab that is neither newTab, activeTabId, nor secondaryTabId
+              for (let i = updatedTabs.length - 1; i >= 0; i--) {
+                if (
+                  updatedTabs[i].id !== newTab.id &&
+                  !updatedTabs[i].isPinned &&
+                  updatedTabs[i].id !== activeTabId &&
+                  updatedTabs[i].id !== secondaryTabId
+                ) {
+                  candidateIdx = i;
+                  break;
+                }
+              }
+              // Priority 1b (split mode + activate): evict old activeTabId being replaced by newTab, keeping secondary pane intact
+              if (candidateIdx === -1 && activate) {
+                for (let i = updatedTabs.length - 1; i >= 0; i--) {
+                  if (
+                    updatedTabs[i].id !== newTab.id &&
+                    !updatedTabs[i].isPinned &&
+                    updatedTabs[i].id !== secondaryTabId
+                  ) {
+                    candidateIdx = i;
+                    break;
+                  }
+                }
+              }
+            }
+
+            // Priority 1: unpinned tab that is neither newTab nor activeTabId
+            if (candidateIdx === -1) {
+              for (let i = updatedTabs.length - 1; i >= 0; i--) {
+                if (
+                  updatedTabs[i].id !== newTab.id &&
+                  !updatedTabs[i].isPinned &&
+                  updatedTabs[i].id !== activeTabId
+                ) {
+                  candidateIdx = i;
+                  break;
+                }
               }
             }
             // Priority 2: any unpinned tab that is not newTab
@@ -174,7 +206,18 @@ const workspaceStore = createStore<WorkspaceState>()(
                 }
               }
             }
-            // Priority 3: any pinned tab that is neither newTab nor activeTabId
+            // Priority 3: any pinned tab that is neither newTab nor activeTabId (preferring non-secondary)
+            if (candidateIdx === -1 && protectSecondary) {
+              for (let i = updatedTabs.length - 1; i >= 0; i--) {
+                if (
+                  updatedTabs[i].id !== newTab.id &&
+                  updatedTabs[i].id !== secondaryTabId
+                ) {
+                  candidateIdx = i;
+                  break;
+                }
+              }
+            }
             if (candidateIdx === -1) {
               for (let i = updatedTabs.length - 1; i >= 0; i--) {
                 if (updatedTabs[i].id !== newTab.id && updatedTabs[i].id !== activeTabId) {
@@ -325,14 +368,31 @@ const workspaceStore = createStore<WorkspaceState>()(
       },
 
       closeTabsToRight: (tabId) => {
-        const { tabs } = get();
+        const { tabs, secondaryTabId, splitMode } = get();
         const targetIndex = tabs.findIndex((t) => t.id === tabId);
         if (targetIndex < 0) return;
 
         const keepTabs = tabs.filter((t, idx) => idx <= targetIndex || t.isPinned);
+        let nextSecondary = secondaryTabId;
+        let nextSplitMode = splitMode;
+        if (
+          splitMode !== 'none' &&
+          nextSecondary &&
+          !keepTabs.some((t) => t.id === nextSecondary)
+        ) {
+          const candidate = keepTabs.find((t) => t.id !== tabId);
+          if (candidate) {
+            nextSecondary = candidate.id;
+          } else {
+            nextSecondary = null;
+            nextSplitMode = 'none';
+          }
+        }
         set({
           tabs: keepTabs,
           activeTabId: tabId,
+          secondaryTabId: nextSecondary,
+          splitMode: nextSplitMode,
         });
       },
 
@@ -565,8 +625,8 @@ const workspaceStore = createStore<WorkspaceState>()(
         }
 
         let chosenSecondary = secondaryId !== undefined ? secondaryId : secondaryTabId;
-        if (!chosenSecondary) {
-          // Default to the first open tab that is not activeTabId
+        if (!chosenSecondary || !tabs.some((t) => t.id === chosenSecondary)) {
+          // Default to the first open tab that is not activeTabId, or activeTabId if only one tab is open
           const candidate = tabs.find((t) => t.id !== activeTabId);
           chosenSecondary = candidate ? candidate.id : activeTabId;
         }

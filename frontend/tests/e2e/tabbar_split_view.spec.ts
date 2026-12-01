@@ -156,6 +156,38 @@ test.describe('Multi-Document TabBar & Split-View Workspace (Step 5.2)', () => {
     await expect(page.locator('[data-testid="primary-editor-pane"]')).toBeVisible();
   });
 
+  test('context menu "Split Right" splits the right-clicked active tab into the right pane', async ({ page }) => {
+    // 1. Load Document A and Document B (Doc B is active)
+    await page.goto(`/documents/${docAId}`);
+    await expect(page.locator(`[data-testid="workspace-tab-${docAId}"]`)).toBeVisible();
+    await page.goto(`/documents/${docBId}`);
+    const tabB = page.locator(`[data-testid="workspace-tab-${docBId}"]`);
+    const tabA = page.locator(`[data-testid="workspace-tab-${docAId}"]`);
+    await expect(tabB).toBeVisible();
+
+    // 2. Right-click the active Tab B -> Split Right
+    await tabB.click({ button: 'right' });
+    const splitRightItem = page.locator('[data-testid="context-split-right"]');
+    await expect(splitRightItem).toBeVisible();
+    await splitRightItem.click();
+
+    // 3. Both Left and Right panes should display Document B
+    const primaryPane = page.locator('[data-testid="primary-editor-pane"]');
+    const secondaryPane = page.locator('[data-testid="secondary-editor-pane"]');
+    await expect(primaryPane).toBeVisible();
+    await expect(secondaryPane).toBeVisible();
+    await expect(primaryPane.locator('h1').first()).toHaveText(docBTitle);
+    await expect(secondaryPane.locator('h1').first()).toHaveText(docBTitle);
+
+    // 4. Right-click inactive Tab A -> Split Right -> Right pane switches to Document A
+    await tabA.click({ button: 'right' });
+    await expect(splitRightItem).toBeVisible();
+    await splitRightItem.click();
+
+    await expect(primaryPane.locator('h1').first()).toHaveText(docBTitle);
+    await expect(secondaryPane.locator('h1').first()).toHaveText(docATitle);
+  });
+
   test('closes tab and switches to neighbor tab or workspace', async ({ page }) => {
     // 1. Load Document A and Document B
     await page.goto(`/documents/${docAId}`);

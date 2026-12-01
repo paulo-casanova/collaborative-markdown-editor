@@ -138,11 +138,15 @@ export const EditorPage: React.FC = () => {
   const storeActiveId = activeTabId && activeTabId !== 'by-path' ? activeTabId : null;
   const primaryDocId = routeDocId || storeActiveId || (validTabs.length > 0 ? validTabs[0].id : null);
 
-  // Secondary pane uses secondaryTabId or fallback to another open tab or primaryDocId
-  const secondaryDocId =
-    secondaryTabId && secondaryTabId !== primaryDocId && secondaryTabId !== 'by-path'
+  // Secondary pane respects secondaryTabId (including splitting the active tab into both panes)
+  const validSecondaryId =
+    secondaryTabId &&
+    secondaryTabId !== 'by-path' &&
+    validTabs.some((t) => t.id === secondaryTabId)
       ? secondaryTabId
-      : validTabs.find((t) => t.id !== primaryDocId)?.id || primaryDocId;
+      : null;
+  const secondaryDocId =
+    validSecondaryId || validTabs.find((t) => t.id !== primaryDocId)?.id || primaryDocId;
 
   const renderPane = (docId: string, label?: string, onClose?: () => void, isPrimary = true) => {
     if (docId.startsWith('dir:')) {
