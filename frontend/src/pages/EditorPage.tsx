@@ -15,17 +15,15 @@ export const EditorPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const {
-    tabs,
-    activeTabId,
-    splitMode,
-    secondaryTabId,
-    splitRatio,
-    openTab,
-    closeTab,
-    setSplitRatio,
-    closeSplit,
-  } = useWorkspaceStore();
+  const tabs = useWorkspaceStore((s) => s.tabs);
+  const activeTabId = useWorkspaceStore((s) => s.activeTabId);
+  const splitMode = useWorkspaceStore((s) => s.splitMode);
+  const secondaryTabId = useWorkspaceStore((s) => s.secondaryTabId);
+  const splitRatio = useWorkspaceStore((s) => s.splitRatio);
+  const openTab = useWorkspaceStore((s) => s.openTab);
+  const closeTab = useWorkspaceStore((s) => s.closeTab);
+  const setSplitRatio = useWorkspaceStore((s) => s.setSplitRatio);
+  const closeSplit = useWorkspaceStore((s) => s.closeSplit);
 
   const isDraggingSplitter = useRef(false);
 

@@ -26,22 +26,20 @@ interface TabContextMenuState {
 
 export const TabBar: React.FC = () => {
   const navigate = useNavigate();
-  const { viewMode } = useUIStore();
+  const viewMode = useUIStore((s) => s.viewMode);
   const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
-  const {
-    tabs,
-    activeTabId,
-    splitMode,
-    secondaryTabId,
-    setActiveTabId,
-    closeTab,
-    closeOtherTabs,
-    closeTabsToRight,
-    reorderTabs,
-    togglePinTab,
-    setSplitMode,
-    closeSplit,
-  } = useWorkspaceStore();
+  const tabs = useWorkspaceStore((s) => s.tabs);
+  const activeTabId = useWorkspaceStore((s) => s.activeTabId);
+  const splitMode = useWorkspaceStore((s) => s.splitMode);
+  const secondaryTabId = useWorkspaceStore((s) => s.secondaryTabId);
+  const setActiveTabId = useWorkspaceStore((s) => s.setActiveTabId);
+  const closeTab = useWorkspaceStore((s) => s.closeTab);
+  const closeOtherTabs = useWorkspaceStore((s) => s.closeOtherTabs);
+  const closeTabsToRight = useWorkspaceStore((s) => s.closeTabsToRight);
+  const reorderTabs = useWorkspaceStore((s) => s.reorderTabs);
+  const togglePinTab = useWorkspaceStore((s) => s.togglePinTab);
+  const setSplitMode = useWorkspaceStore((s) => s.setSplitMode);
+  const closeSplit = useWorkspaceStore((s) => s.closeSplit);
 
   const [draggedTabIndex, setDraggedTabIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);

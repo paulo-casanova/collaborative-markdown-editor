@@ -236,4 +236,48 @@ describe('Split-View Mechanic (VS Code Style Split Right)', () => {
     boundary.componentDidUpdate({ children: null, resetKey: '/documents/doc-b' });
     expect(setStateSpy).toHaveBeenCalledWith({ hasError: false, error: null });
   });
+
+  it('prevents React #185 loops: updateTabMetadata and setBreadcrumbs are referential no-ops when unchanged', () => {
+    const ws = useWorkspaceStore.getState();
+    ws.openTab({ id: 'doc-a', path: 'notes/a.md', title: 'Doc A' });
+
+    const tabsBefore = useWorkspaceStore.getState().tabs;
+    let wsNotifications = 0;
+    const unsubWs = useWorkspaceStore.subscribe(() => {
+      wsNotifications++;
+    });
+
+    // Calling updateTabMetadata with identical values must not notify subscribers or rebuild tabs
+    ws.updateTabMetadata('doc-a', { path: 'notes/a.md', title: 'Doc A', is_bundle: false });
+    expect(wsNotifications).toBe(0);
+    expect(useWorkspaceStore.getState().tabs).toBe(tabsBefore);
+
+    // Calling updateTabMetadata with a real change updates tabs once
+    ws.updateTabMetadata('doc-a', { title: 'Doc A Renamed' });
+    expect(wsNotifications).toBe(1);
+    expect(useWorkspaceStore.getState().tabs[0].title).toBe('Doc A Renamed');
+    unsubWs();
+
+    // Same for uiStore.setBreadcrumbs
+    const ui = useUIStore.getState();
+    const crumbs = [
+      { label: 'Workspaces', path: '/' },
+      { label: 'Doc A Renamed', isCurrent: true },
+    ];
+    ui.setBreadcrumbs(crumbs);
+    const crumbsRef = useUIStore.getState().breadcrumbs;
+
+    let uiNotifications = 0;
+    const unsubUi = useUIStore.subscribe(() => {
+      uiNotifications++;
+    });
+
+    ui.setBreadcrumbs([
+      { label: 'Workspaces', path: '/' },
+      { label: 'Doc A Renamed', isCurrent: true },
+    ]);
+    expect(uiNotifications).toBe(0);
+    expect(useUIStore.getState().breadcrumbs).toBe(crumbsRef);
+    unsubUi();
+  });
 });

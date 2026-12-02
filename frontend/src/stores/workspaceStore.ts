@@ -114,28 +114,44 @@ const workspaceStore = createStore<WorkspaceState>()(
 
         if (existingIndex >= 0) {
           // Tab already exists; preserve real title/path if newTab provides a placeholder
-          const updatedTabs = [...tabs];
-          const existing = updatedTabs[existingIndex];
+          const existing = tabs[existingIndex];
           const isPlaceholderTitle =
             !newTab.title || newTab.title === 'Document' || newTab.title === newTab.id;
           const isPlaceholderPath = !newTab.path || newTab.path === newTab.id;
           const finalPath = isPlaceholderPath && existing.path ? existing.path : newTab.path;
+          const finalTitle =
+            isPlaceholderTitle && existing.title && existing.title !== 'Document'
+              ? existing.title
+              : newTab.title;
           const rawBundle = newTab.is_bundle ?? existing.is_bundle;
           const isBundle = Boolean(rawBundle && finalPath?.endsWith('.bundle'));
-          updatedTabs[existingIndex] = {
-            ...existing,
-            path: finalPath,
-            title:
-              isPlaceholderTitle && existing.title && existing.title !== 'Document'
-                ? existing.title
-                : newTab.title,
-            is_bundle: isBundle,
-            is_directory: newTab.is_directory ?? existing.is_directory,
-          };
-          set({
-            tabs: updatedTabs,
-            ...(activate ? { activeTabId: newTab.id } : {}),
-          });
+          const finalIsDirectory = newTab.is_directory ?? existing.is_directory;
+
+          const metadataChanged =
+            existing.path !== finalPath ||
+            existing.title !== finalTitle ||
+            existing.is_bundle !== isBundle ||
+            existing.is_directory !== finalIsDirectory;
+          const activeChanged = activate && activeTabId !== newTab.id;
+
+          if (metadataChanged || activeChanged) {
+            const patch: Partial<WorkspaceState> = {};
+            if (metadataChanged) {
+              const updatedTabs = [...tabs];
+              updatedTabs[existingIndex] = {
+                ...existing,
+                path: finalPath,
+                title: finalTitle,
+                is_bundle: isBundle,
+                is_directory: finalIsDirectory,
+              };
+              patch.tabs = updatedTabs;
+            }
+            if (activeChanged) {
+              patch.activeTabId = newTab.id;
+            }
+            set(patch);
+          }
           if (activate && newTab.id && newTab.id !== 'by-path' && !newTab.id.startsWith('dir:')) {
             get().touchDocumentSidebarState(newTab.id);
           }
@@ -308,16 +324,46 @@ const workspaceStore = createStore<WorkspaceState>()(
 
       updateTabMetadata: (tabId, metadata) => {
         const { tabs } = get();
-        set({
-          tabs: tabs.map((t) => {
-            if (t.id !== tabId) return t;
-            const updated = { ...t, ...metadata };
-            if (metadata.is_bundle !== undefined || metadata.path !== undefined) {
-              updated.is_bundle = Boolean(updated.is_bundle && updated.path?.endsWith('.bundle'));
-            }
-            return updated;
-          }),
-        });
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        if (idx === -1) return;
+
+        const existing = tabs[idx];
+        const nextPath = metadata.path !== undefined ? metadata.path : existing.path;
+        const nextTitle = metadata.title !== undefined ? metadata.title : existing.title;
+        const nextIsDirectory =
+          metadata.is_directory !== undefined ? metadata.is_directory : existing.is_directory;
+        const nextIsPinned =
+          metadata.isPinned !== undefined ? metadata.isPinned : existing.isPinned;
+        const nextIsDirty = metadata.isDirty !== undefined ? metadata.isDirty : existing.isDirty;
+        const rawBundle = metadata.is_bundle !== undefined ? metadata.is_bundle : existing.is_bundle;
+        const nextIsBundle =
+          metadata.is_bundle !== undefined || metadata.path !== undefined
+            ? Boolean(rawBundle && nextPath?.endsWith('.bundle'))
+            : existing.is_bundle;
+
+        if (
+          existing.path === nextPath &&
+          existing.title === nextTitle &&
+          existing.is_bundle === nextIsBundle &&
+          existing.is_directory === nextIsDirectory &&
+          existing.isPinned === nextIsPinned &&
+          existing.isDirty === nextIsDirty
+        ) {
+          return;
+        }
+
+        const updatedTabs = [...tabs];
+        updatedTabs[idx] = {
+          ...existing,
+          ...metadata,
+          path: nextPath,
+          title: nextTitle,
+          is_bundle: nextIsBundle,
+          is_directory: nextIsDirectory,
+          isPinned: nextIsPinned,
+          isDirty: nextIsDirty,
+        };
+        set({ tabs: updatedTabs });
       },
 
       closeTab: (tabId) => {

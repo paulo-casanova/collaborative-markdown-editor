@@ -143,7 +143,8 @@ const uiStore = createStore<UIState>((set) => ({
   agentCodeWrap: getInitialAgentCodeWrap(),
   revealInFileTree: null,
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
-  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setSidebarOpen: (open) =>
+    set((state) => (state.sidebarOpen === open ? state : { sidebarOpen: open })),
   setSidebarWidth: (width) => {
     const clamped = Math.min(600, Math.max(180, Math.round(width)));
     try {
@@ -156,9 +157,11 @@ const uiStore = createStore<UIState>((set) => ({
     set({ sidebarWidth: clamped });
   },
   toggleReviewSidebar: () => set((state) => ({ reviewSidebarOpen: !state.reviewSidebarOpen })),
-  setReviewSidebarOpen: (open) => set({ reviewSidebarOpen: open }),
+  setReviewSidebarOpen: (open) =>
+    set((state) => (state.reviewSidebarOpen === open ? state : { reviewSidebarOpen: open })),
   toggleDialogSidecar: () => set((state) => ({ dialogSidecarOpen: !state.dialogSidecarOpen })),
-  setDialogSidecarOpen: (open) => set({ dialogSidecarOpen: open }),
+  setDialogSidecarOpen: (open) =>
+    set((state) => (state.dialogSidecarOpen === open ? state : { dialogSidecarOpen: open })),
   setDialogSidecarWidth: (width) => {
     const clamped = Math.min(900, Math.max(280, Math.round(width)));
     try {
@@ -170,9 +173,25 @@ const uiStore = createStore<UIState>((set) => ({
     }
     set({ dialogSidecarWidth: clamped });
   },
-  setViewMode: (viewMode) => set({ viewMode }),
-  setBreadcrumbs: (breadcrumbs) => set({ breadcrumbs }),
-  setSyncStatus: (syncStatus) => set({ syncStatus }),
+  setViewMode: (viewMode) =>
+    set((state) => (state.viewMode === viewMode ? state : { viewMode })),
+  setBreadcrumbs: (breadcrumbs) =>
+    set((state) => {
+      if (
+        state.breadcrumbs.length === breadcrumbs.length &&
+        state.breadcrumbs.every(
+          (b, i) =>
+            b.label === breadcrumbs[i].label &&
+            b.path === breadcrumbs[i].path &&
+            Boolean(b.isCurrent) === Boolean(breadcrumbs[i].isCurrent)
+        )
+      ) {
+        return state;
+      }
+      return { breadcrumbs };
+    }),
+  setSyncStatus: (syncStatus) =>
+    set((state) => (state.syncStatus === syncStatus ? state : { syncStatus })),
   setLoginModalOpen: (loginModalOpen) => set({ loginModalOpen }),
   setTokensModalOpen: (tokensModalOpen) => set({ tokensModalOpen }),
   setSearchModalOpen: (searchModalOpen, titleOnly) =>
@@ -190,7 +209,7 @@ const uiStore = createStore<UIState>((set) => ({
   toggleGoToPermalinkModal: () =>
     set((state) => ({ goToPermalinkModalOpen: !state.goToPermalinkModalOpen })),
   setNumberHeaders: (enabled) => {
-    set({ numberHeaders: enabled });
+    set((state) => (state.numberHeaders === enabled ? state : { numberHeaders: enabled }));
   },
   toggleNumberHeaders: () =>
     set((state) => ({ numberHeaders: !state.numberHeaders })),

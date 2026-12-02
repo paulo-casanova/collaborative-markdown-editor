@@ -55,33 +55,28 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   isPrimary = true,
   isVisible = true,
 }) => {
-  const {
-    setBreadcrumbs,
-    setSyncStatus,
-    setViewMode,
-    numberHeaders,
-    setNumberHeaders,
-    dialogSidecarOpen,
-    toggleDialogSidecar,
-    triggerRevealInFileTree,
-  } = useUIStore();
-  const {
-    updateTabMetadata,
-    closeTab,
-    closeAllTabs,
-    outlineWidth,
-    setOutlineWidth,
-    setDocumentSidebarState,
-    touchDocumentSidebarState,
-    getDocumentSidebarState,
-  } = useWorkspaceStore();
+  const setBreadcrumbs = useUIStore((s) => s.setBreadcrumbs);
+  const setSyncStatus = useUIStore((s) => s.setSyncStatus);
+  const setViewMode = useUIStore((s) => s.setViewMode);
+  const numberHeaders = useUIStore((s) => s.numberHeaders);
+  const setNumberHeaders = useUIStore((s) => s.setNumberHeaders);
+  const dialogSidecarOpen = useUIStore((s) => (isPrimary ? s.dialogSidecarOpen : false));
+  const toggleDialogSidecar = useUIStore((s) => s.toggleDialogSidecar);
+  const triggerRevealInFileTree = useUIStore((s) => s.triggerRevealInFileTree);
+
+  const updateTabMetadata = useWorkspaceStore((s) => s.updateTabMetadata);
+  const closeTab = useWorkspaceStore((s) => s.closeTab);
+  const closeAllTabs = useWorkspaceStore((s) => s.closeAllTabs);
+  const outlineWidth = useWorkspaceStore((s) => s.outlineWidth);
+  const setOutlineWidth = useWorkspaceStore((s) => s.setOutlineWidth);
+  const setDocumentSidebarState = useWorkspaceStore((s) => s.setDocumentSidebarState);
+  const touchDocumentSidebarState = useWorkspaceStore((s) => s.touchDocumentSidebarState);
+  const getDocumentSidebarState = useWorkspaceStore((s) => s.getDocumentSidebarState);
+  const showOutline = useWorkspaceStore(
+    (s) => s.documentSidebarStates?.[documentId]?.toc ?? DEFAULT_DOCUMENT_SIDEBAR_STATE.toc
+  );
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-
-  const sidebarState = useWorkspaceStore(
-    (s) => s.documentSidebarStates?.[documentId]
-  );
-  const showOutline = sidebarState?.toc ?? DEFAULT_DOCUMENT_SIDEBAR_STATE.toc;
 
   const [isResizingOutline, setIsResizingOutline] = useState<boolean>(false);
   const [editorInstance, setEditorInstance] = useState<any>(null);
@@ -284,15 +279,17 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     return () => window.removeEventListener('hashchange', handleHash);
   }, [scrollToHeading]);
 
-  const {
-    initDocument,
-    handleWebSocketReviewEvent,
-    isSidebarOpen,
-    setSidebarOpen,
-    comments,
-    suggestions,
-    tasks,
-  } = useReviewStore();
+  const initDocument = useReviewStore((s) => s.initDocument);
+  const handleWebSocketReviewEvent = useReviewStore((s) => s.handleWebSocketReviewEvent);
+  const isSidebarOpen = useReviewStore((s) => (isPrimary ? s.isSidebarOpen : false));
+  const setSidebarOpen = useReviewStore((s) => s.setSidebarOpen);
+  const openReviewCount = useReviewStore((s) =>
+    isPrimary
+      ? s.comments.filter((c) => c.status === 'OPEN').length +
+        s.suggestions.filter((sg) => sg.status === 'PENDING').length +
+        s.tasks.filter((t) => !t.is_completed).length
+      : 0
+  );
 
   const { data: user } = useQuery({
     queryKey: ['auth-me'],
@@ -632,7 +629,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       if (typeof textToSync === 'string') {
         // 1. Update any existing ['doc-reader'] queries matching this document id or path
         queryClient.setQueriesData({ queryKey: ['doc-reader'] }, (old: any) => {
-          if (old && (old.id === document.id || (document.path && old.path === document.path))) {
+          if (
+            old &&
+            (old.id === document.id || (document.path && old.path === document.path)) &&
+            old.content !== textToSync
+          ) {
             return { ...old, content: textToSync };
           }
           return old;
@@ -640,23 +641,23 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
         // 2. Explicitly update document.id and path query keys
         queryClient.setQueryData(['doc-reader', document.id], (old: any) => {
-          if (!old) return old;
+          if (!old || old.content === textToSync) return old;
           return { ...old, content: textToSync };
         });
         if (document.path) {
           queryClient.setQueryData(['doc-reader', document.path], (old: any) => {
-            if (!old) return old;
+            if (!old || old.content === textToSync) return old;
             return { ...old, content: textToSync };
           });
           queryClient.setQueryData(['doc-reader', `workspace/${document.path}`], (old: any) => {
-            if (!old) return old;
+            if (!old || old.content === textToSync) return old;
             return { ...old, content: textToSync };
           });
         }
 
-        // 3. Keep ['document', document.id] updated
+        // 3. Keep ['document', document.id] updated (only when content actually differs)
         queryClient.setQueryData(['document', document.id], (old: any) => {
-          if (!old) return old;
+          if (!old || old.content === textToSync) return old;
           return { ...old, content: textToSync };
         });
       }
@@ -667,12 +668,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     [document?.id, document?.path, getDocumentMarkdown, queryClient]
   );
 
-  // Synchronize reader cache on unmount (e.g. navigation to reader mode, tab close, back button)
+  const syncDocReaderCacheRef = useRef(syncDocReaderCache);
+  syncDocReaderCacheRef.current = syncDocReaderCache;
+
+  // Synchronize reader cache ONLY on actual unmount or documentId switch (never on keystroke)
   useEffect(() => {
     return () => {
-      syncDocReaderCache();
+      syncDocReaderCacheRef.current();
     };
-  }, [syncDocReaderCache]);
+  }, [documentId]);
 
   const handleCopyPermalink = useCallback(() => {
     if (document?.id) {
@@ -801,9 +805,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     renameMutation.mutate({ id: document.id, newPath, title: trimmed });
   };
 
-  // Keep workspace tabs updated with document metadata
+  // Keep workspace tabs updated with document metadata (depend on primitive fields, not document object reference)
   useEffect(() => {
-    if (document) {
+    if (document?.id && document?.path !== undefined) {
       updateTabMetadata(document.id, {
         path: document.path,
         title: document.title,
@@ -823,7 +827,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         setBreadcrumbs(breadcrumbList);
       }
     }
-  }, [document, documentId, isPrimary, updateTabMetadata, setBreadcrumbs]);
+  }, [document?.id, document?.path, document?.title, document?.is_bundle, documentId, isPrimary, updateTabMetadata, setBreadcrumbs]);
 
   // Synchronize document-level number_headers metadata into active editor state
   useEffect(() => {
@@ -1023,16 +1027,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             >
               <MessageSquare className="w-3.5 h-3.5" />
               <span className="sr-only">Review Panel</span>
-              {comments.filter((c) => c.status === 'OPEN').length +
-                suggestions.filter((s) => s.status === 'PENDING').length +
-                tasks.filter((t) => !t.is_completed).length > 0 && (
+              {openReviewCount > 0 && (
                 <span
                   data-testid="editor-reviews-count"
                   className="absolute -top-1 -right-1 px-1 min-w-[14px] h-3.5 flex items-center justify-center rounded-full text-[9px] font-bold bg-amber-500 text-white"
                 >
-                  {comments.filter((c) => c.status === 'OPEN').length +
-                    suggestions.filter((s) => s.status === 'PENDING').length +
-                    tasks.filter((t) => !t.is_completed).length}
+                  {openReviewCount}
                 </span>
               )}
             </button>
@@ -1215,22 +1215,26 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               }
               if (document?.id) {
                 queryClient.setQueriesData({ queryKey: ['doc-reader'] }, (old: any) => {
-                  if (old && (old.id === document.id || (document.path && old.path === document.path))) {
+                  if (
+                    old &&
+                    (old.id === document.id || (document.path && old.path === document.path)) &&
+                    old.content !== content
+                  ) {
                     return { ...old, content };
                   }
                   return old;
                 });
                 queryClient.setQueryData(['doc-reader', document.id], (old: any) => {
-                  if (!old) return old;
+                  if (!old || old.content === content) return old;
                   return { ...old, content };
                 });
                 if (document.path) {
                   queryClient.setQueryData(['doc-reader', document.path], (old: any) => {
-                    if (!old) return old;
+                    if (!old || old.content === content) return old;
                     return { ...old, content };
                   });
                   queryClient.setQueryData(['doc-reader', `workspace/${document.path}`], (old: any) => {
-                    if (!old) return old;
+                    if (!old || old.content === content) return old;
                     return { ...old, content };
                   });
                 }
