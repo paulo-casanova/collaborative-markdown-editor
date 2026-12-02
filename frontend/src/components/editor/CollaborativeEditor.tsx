@@ -690,7 +690,8 @@ export const CollaborativeEditor: React.FC<CollaborativeEditorProps> = ({
       },
       ...searchKeymap,
       ...(provider ? yUndoManagerKeymap : historyKeymap),
-      ...defaultKeymap,
+      // Exclude Shift-Mod-k (deleteLine) so Ctrl+Shift+K / Cmd+Shift+K (Title Search) never deletes the active line
+      ...defaultKeymap.filter((binding) => binding.key !== 'Shift-Mod-k'),
       indentWithTab,
     ]);
 

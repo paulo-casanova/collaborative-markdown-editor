@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
+import { defaultKeymap } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
 import { CodeMirrorEditorAdapter } from '../../src/components/editor/codemirror/editorAdapter';
 
@@ -103,5 +104,15 @@ describe('Issue #18: Editor formatting & keyboard shortcuts (wrapSelection)', ()
     const ctx = createAdapter('__hello__ world', 4, 4);
     ctx.adapter.wrapSelection('**');
     expect(ctx.state.doc.toString()).toBe('hello world');
+  });
+
+  it('confirms Shift-Mod-k (Ctrl+Shift+K) is bound in CodeMirror defaultKeymap and excluded cleanly', () => {
+    // CodeMirror defaultKeymap binds Shift-Mod-k to deleteLine, which conflicts with CME's Ctrl+Shift+K Title Search
+    const rawHasDeleteLine = defaultKeymap.some((b) => b.key === 'Shift-Mod-k');
+    expect(rawHasDeleteLine).toBe(true);
+
+    const filtered = defaultKeymap.filter((b) => b.key !== 'Shift-Mod-k');
+    expect(filtered.some((b) => b.key === 'Shift-Mod-k')).toBe(false);
+    expect(filtered.length).toBe(defaultKeymap.length - 1);
   });
 });

@@ -26,10 +26,13 @@ export const SearchModal: React.FC = () => {
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Global Cmd+K / Ctrl+K and Cmd+Shift+K / Ctrl+Shift+K keyboard shortcut listener
+  // Use capture phase + stopPropagation so CodeMirror's defaultKeymap (Shift-Mod-k -> deleteLine)
+  // never intercepts Ctrl+Shift+K and deletes the line currently being edited.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        e.stopPropagation();
         const wantsTitleOnly = e.shiftKey;
         if (!searchModalOpen) {
           setSearchModalOpen(true, wantsTitleOnly);
@@ -42,12 +45,14 @@ export const SearchModal: React.FC = () => {
           }
         }
       } else if (e.key === 'Escape' && searchModalOpen) {
+        e.preventDefault();
+        e.stopPropagation();
         setSearchModalOpen(false);
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [searchModalOpen, searchTitleOnly, setSearchModalOpen, setSearchTitleOnly]);
 
   // Focus input whenever modal opens
