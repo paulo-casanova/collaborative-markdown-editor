@@ -29,8 +29,6 @@ export const App: React.FC = () => {
         <Routes>
           <Route path="/" element={<AppShell />}>
             <Route index element={<TaskDashboardPage />} />
-            <Route path="documents/by-path" element={<EditorPage />} />
-            <Route path="documents/:id" element={<EditorPage />} />
             <Route path="documents/*" element={<EditorPage />} />
             <Route path="doc/:id" element={<EditorPage />} />
             <Route path="d/:id" element={<EditorPage />} />

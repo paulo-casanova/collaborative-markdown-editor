@@ -45,6 +45,7 @@ interface EditorPaneProps {
   paneLabel?: string;
   onClosePane?: () => void;
   isPrimary?: boolean;
+  isVisible?: boolean;
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
@@ -52,6 +53,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   paneLabel,
   onClosePane,
   isPrimary = true,
+  isVisible = true,
 }) => {
   const {
     setBreadcrumbs,
@@ -103,6 +105,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       useUIStore.getState().setDialogSidecarOpen(state.agent);
     }
   }, [documentId, isPrimary, touchDocumentSidebarState, getDocumentSidebarState]);
+
+  // Re-measure CodeMirror viewport when a previously hidden kept-alive tab becomes visible
+  useEffect(() => {
+    if (!isVisible || !editorInstance) return;
+    const view = editorInstance?.getView?.() || (editorInstance as any)?.view;
+    if (view && typeof view.requestMeasure === 'function') {
+      const rafId = requestAnimationFrame(() => {
+        if (view.dom?.isConnected) {
+          view.requestMeasure();
+        }
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+  }, [isVisible, editorInstance]);
 
   const handleOutlineResizeStart = useCallback(
     (e: React.MouseEvent) => {

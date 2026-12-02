@@ -80,10 +80,17 @@ test.describe('Multi-Document TabBar & Split-View Workspace (Step 5.2)', () => {
     await expect(tabA).toBeVisible();
     await expect(tabB).toBeVisible();
 
-    // 3. Click Tab A to switch back
+    // 3. Click Tab A to switch back without reconnecting WebSockets
+    let wsConnectionsOnSwitch = 0;
+    page.on('websocket', (ws) => {
+      if (ws.url().includes('/ws/collab/')) {
+        wsConnectionsOnSwitch++;
+      }
+    });
     await tabA.click();
     await expect(page).toHaveURL(`/documents/${docAId}`);
     await expect(page.locator(`[data-testid="primary-editor-pane"] h1`).first()).toHaveText(docATitle);
+    expect(wsConnectionsOnSwitch).toBe(0);
   });
 
   test('opens dual-pane Split View, edits concurrently, and restores state on reload', async ({ page }) => {

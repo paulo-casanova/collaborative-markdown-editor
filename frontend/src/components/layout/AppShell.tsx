@@ -299,7 +299,16 @@ export const AppShell: React.FC = () => {
               : 'overflow-y-auto'
           }`}
         >
-          <ErrorBoundary key={location.pathname}>
+          <ErrorBoundary
+            key={
+              location.pathname.startsWith('/documents') ||
+              location.pathname.startsWith('/doc/') ||
+              location.pathname.startsWith('/d/')
+                ? 'editor-workspace'
+                : location.pathname
+            }
+            resetKey={location.pathname}
+          >
             <Outlet />
           </ErrorBoundary>
         </main>

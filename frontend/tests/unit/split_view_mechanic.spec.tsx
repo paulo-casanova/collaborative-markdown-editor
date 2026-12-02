@@ -7,6 +7,7 @@ import { useWorkspaceStore } from '../../src/stores/workspaceStore';
 import { useUIStore } from '../../src/stores/uiStore';
 import { TabBar } from '../../src/components/workspace/TabBar';
 import { EditorPage } from '../../src/pages/EditorPage';
+import { ErrorBoundary } from '../../src/components/common/ErrorBoundary';
 
 vi.mock('../../src/components/workspace/EditorPane', () => ({
   EditorPane: ({
@@ -189,5 +190,50 @@ describe('Split-View Mechanic (VS Code Style Split Right)', () => {
 
     expect(html).toContain('data-testid="tab-pane-badge-doc-a"');
     expect(html).toContain('>T·B<');
+  });
+
+  it('keeps all open tabs mounted in unified container across single-pane and split modes', () => {
+    const ws = useWorkspaceStore.getState();
+    ws.openTab({ id: 'doc-a', path: 'doc-a.md', title: 'Doc A' });
+    ws.openTab({ id: 'doc-b', path: 'doc-b.md', title: 'Doc B' });
+    ws.openTab({ id: 'doc-c', path: 'doc-c.md', title: 'Doc C' });
+    ws.setActiveTabId('doc-a');
+    ws.setSplitMode('vertical', 'doc-b');
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/documents/doc-a']}>
+          <Routes>
+            <Route path="/documents/*" element={<EditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Primary pane (order:1), splitter (order:2), secondary pane (order:3), and background tab doc-c all stay mounted in the same container
+    expect(html).toContain('data-testid="split-view-container"');
+    expect(html).toContain('data-testid="mock-primary-pane" data-doc-id="doc-a" data-pane-label="Left Pane"');
+    expect(html).toContain('data-testid="mock-secondary-pane" data-doc-id="doc-b" data-pane-label="Right Pane"');
+    expect(html).toContain('data-testid="mock-secondary-pane" data-doc-id="doc-c" data-pane-label=""');
+    expect(html).toContain('order:1');
+    expect(html).toContain('order:2');
+    expect(html).toContain('order:3');
+  });
+
+  it('ErrorBoundary resets error state when resetKey changes without requiring remount', () => {
+    const boundary = new ErrorBoundary({ children: null, resetKey: '/documents/doc-a' });
+    const setStateSpy = vi.spyOn(boundary, 'setState').mockImplementation(() => {});
+
+    // No error -> resetKey change does not call setState
+    boundary.state = { hasError: false, error: null };
+    boundary.props = { children: null, resetKey: '/documents/doc-b' };
+    boundary.componentDidUpdate({ children: null, resetKey: '/documents/doc-a' });
+    expect(setStateSpy).not.toHaveBeenCalled();
+
+    // Error active -> resetKey change clears error state
+    boundary.state = { hasError: true, error: new Error('boom') };
+    boundary.props = { children: null, resetKey: '/documents/doc-c' };
+    boundary.componentDidUpdate({ children: null, resetKey: '/documents/doc-b' });
+    expect(setStateSpy).toHaveBeenCalledWith({ hasError: false, error: null });
   });
 });

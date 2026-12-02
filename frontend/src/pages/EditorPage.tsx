@@ -148,7 +148,13 @@ export const EditorPage: React.FC = () => {
   const secondaryDocId =
     validSecondaryId || validTabs.find((t) => t.id !== primaryDocId)?.id || primaryDocId;
 
-  const renderPane = (docId: string, label?: string, onClose?: () => void, isPrimary = true) => {
+  const renderPane = (
+    docId: string,
+    label?: string,
+    onClose?: () => void,
+    isPrimary = true,
+    isVisible = true
+  ) => {
     if (docId.startsWith('dir:')) {
       const dirPath = docId.replace(/^dir:/, '');
       return <DirectoryView path={dirPath} />;
@@ -159,6 +165,7 @@ export const EditorPage: React.FC = () => {
         paneLabel={label}
         onClosePane={onClose}
         isPrimary={isPrimary}
+        isVisible={isVisible}
       />
     );
   };
@@ -186,6 +193,10 @@ export const EditorPage: React.FC = () => {
   };
 
   const isSplitActive = splitMode !== 'none' && Boolean(secondaryDocId);
+  const mountedTabs =
+    primaryDocId && !validTabs.some((t) => t.id === primaryDocId)
+      ? [{ id: primaryDocId, path: primaryDocId, title: 'Document' }, ...validTabs]
+      : validTabs;
 
   return (
     <div className="flex flex-col h-[calc(100vh-3.5rem)] overflow-hidden bg-cme-bg-base">
@@ -194,7 +205,7 @@ export const EditorPage: React.FC = () => {
 
       {/* Main Editor Work Area */}
       <div className="flex-1 overflow-hidden relative">
-        {isByPath ? (
+        {isByPath && (
           !pathParam ? (
             <div className="m-8 p-6 border border-rose-500/20 bg-rose-500/10 rounded-2xl text-center space-y-3">
               <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
@@ -228,109 +239,119 @@ export const EditorPage: React.FC = () => {
               <div className="h-64 bg-cme-bg-subtle rounded-xl mt-6" />
             </div>
           )
-        ) : !primaryDocId ? (
+        )}
+
+        {!isByPath && !primaryDocId && (
           <div className="h-full flex items-center justify-center p-8 text-center text-xs text-cme-text-muted">
             No document selected. Open a file from the workspace explorer.
           </div>
-        ) : !isSplitActive ? (
-          // Single-Pane View: keep all open tabs mounted so their WebSockets stay synchronized
-          <div className="h-full overflow-hidden relative">
-            {validTabs.map((tab) => {
+        )}
+
+        {/* Unified Stable Pane Container: keeps every open tab mounted across tab switches and split toggles */}
+        {mountedTabs.length > 0 && (
+          <div
+            className={
+              isByPath || !primaryDocId
+                ? 'hidden'
+                : !isSplitActive
+                ? 'h-full overflow-hidden relative'
+                : splitMode === 'vertical'
+                ? 'h-full flex flex-row overflow-hidden'
+                : 'h-full flex flex-col overflow-hidden'
+            }
+            data-testid={!isByPath && primaryDocId && isSplitActive ? 'split-view-container' : undefined}
+          >
+            {mountedTabs.map((tab) => {
               const isPrimary = tab.id === primaryDocId;
+              const isDistinctSecondary =
+                isSplitActive && tab.id === secondaryDocId && secondaryDocId !== primaryDocId;
+              const isVisible = !isByPath && Boolean(primaryDocId) && (isPrimary || isDistinctSecondary);
+
+              let wrapperClassName = 'hidden';
+              let wrapperStyle: React.CSSProperties | undefined;
+              let wrapperTestId: string | undefined;
+              let paneLabel: string | undefined;
+              let onClosePane: (() => void) | undefined;
+
+              if (isPrimary) {
+                if (!isSplitActive) {
+                  wrapperClassName = 'h-full overflow-hidden';
+                } else if (splitMode === 'vertical') {
+                  wrapperClassName = 'h-full overflow-hidden border-r border-cme-border-base flex-shrink-0';
+                  wrapperStyle = { width: `${splitRatio * 100}%`, order: 1 };
+                  wrapperTestId = 'primary-pane-wrapper';
+                  paneLabel = 'Left Pane';
+                } else {
+                  wrapperClassName = 'w-full overflow-y-auto border-b border-cme-border-base flex-shrink-0';
+                  wrapperStyle = { height: `${splitRatio * 100}%`, order: 1 };
+                  wrapperTestId = 'primary-pane-wrapper';
+                  paneLabel = 'Top Pane';
+                }
+              } else if (isDistinctSecondary) {
+                if (splitMode === 'vertical') {
+                  wrapperClassName = 'flex-1 h-full overflow-hidden min-w-0';
+                  wrapperStyle = { order: 3 };
+                  wrapperTestId = 'secondary-pane-wrapper';
+                  paneLabel = 'Right Pane';
+                } else {
+                  wrapperClassName = 'flex-1 w-full overflow-y-auto min-h-0';
+                  wrapperStyle = { order: 3 };
+                  wrapperTestId = 'secondary-pane-wrapper';
+                  paneLabel = 'Bottom Pane';
+                }
+                onClosePane = closeSplit;
+              }
+
               return (
                 <div
                   key={tab.id}
-                  className={isPrimary ? 'h-full overflow-hidden' : 'hidden'}
-                  aria-hidden={!isPrimary}
+                  style={wrapperStyle}
+                  className={wrapperClassName}
+                  aria-hidden={!isVisible}
+                  data-testid={wrapperTestId}
                 >
-                  {renderPane(tab.id, undefined, undefined, isPrimary)}
+                  {renderPane(tab.id, paneLabel, onClosePane, isPrimary, isVisible)}
                 </div>
               );
             })}
-          </div>
-        ) : splitMode === 'vertical' ? (
-          // Dual-Pane Vertical Split (Side-by-Side)
-          <div
-            className="h-full flex flex-row overflow-hidden"
-            data-testid="split-view-container"
-          >
-            {/* Primary Left Pane */}
-            <div
-              style={{ width: `${splitRatio * 100}%` }}
-              className="h-full overflow-hidden border-r border-cme-border-base"
-              data-testid="primary-pane-wrapper"
-            >
-              {renderPane(primaryDocId, 'Left Pane', undefined, true)}
-            </div>
 
-            {/* Splitter Resizer */}
-            <div
-              onMouseDown={handleMouseDown}
-              className="w-1.5 hover:w-2 bg-cme-border-base/60 hover:bg-cme-primary cursor-col-resize transition-all flex-shrink-0 z-20"
-              title="Drag to resize split panes"
-              data-testid="vertical-splitter"
-            />
+            {/* Splitter Resizer (visually placed between order:1 primary and order:3 secondary) */}
+            {isSplitActive && (
+              <div
+                key="split-resizer"
+                onMouseDown={handleMouseDown}
+                style={{ order: 2 }}
+                className={
+                  splitMode === 'vertical'
+                    ? 'w-1.5 hover:w-2 bg-cme-border-base/60 hover:bg-cme-primary cursor-col-resize transition-all flex-shrink-0 z-20'
+                    : 'h-1.5 hover:h-2 bg-cme-border-base/60 hover:bg-cme-primary cursor-row-resize transition-all flex-shrink-0 z-20'
+                }
+                title="Drag to resize split panes"
+                data-testid={splitMode === 'vertical' ? 'vertical-splitter' : 'horizontal-splitter'}
+              />
+            )}
 
-            {/* Secondary Right Pane */}
-            <div
-              className="flex-1 h-full overflow-hidden"
-              data-testid="secondary-pane-wrapper"
-            >
-              {renderPane(secondaryDocId!, 'Right Pane', closeSplit, false)}
-            </div>
-
-            {/* Background tabs keeping WebSockets synchronized */}
-            <div className="hidden" aria-hidden="true">
-              {validTabs
-                .filter((t) => t.id !== primaryDocId && t.id !== secondaryDocId)
-                .map((tab) => (
-                  <div key={tab.id}>
-                    {renderPane(tab.id, undefined, undefined, false)}
-                  </div>
-                ))}
-            </div>
-          </div>
-        ) : (
-          // Dual-Pane Horizontal Split (Top-and-Bottom)
-          <div
-            className="h-full flex flex-col overflow-hidden"
-            data-testid="split-view-container"
-          >
-            {/* Primary Top Pane */}
-            <div
-              style={{ height: `${splitRatio * 100}%` }}
-              className="w-full overflow-y-auto border-b border-cme-border-base"
-              data-testid="primary-pane-wrapper"
-            >
-              {renderPane(primaryDocId, 'Top Pane', undefined, true)}
-            </div>
-
-            {/* Splitter Resizer */}
-            <div
-              onMouseDown={handleMouseDown}
-              className="h-1.5 hover:h-2 bg-cme-border-base/60 hover:bg-cme-primary cursor-row-resize transition-all flex-shrink-0 z-20"
-              title="Drag to resize split panes"
-              data-testid="horizontal-splitter"
-            />
-
-            {/* Secondary Bottom Pane */}
-            <div
-              className="flex-1 w-full overflow-y-auto"
-              data-testid="secondary-pane-wrapper"
-            >
-              {renderPane(secondaryDocId!, 'Bottom Pane', closeSplit, false)}
-            </div>
-
-            {/* Background tabs keeping WebSockets synchronized */}
-            <div className="hidden" aria-hidden="true">
-              {validTabs
-                .filter((t) => t.id !== primaryDocId && t.id !== secondaryDocId)
-                .map((tab) => (
-                  <div key={tab.id}>
-                    {renderPane(tab.id, undefined, undefined, false)}
-                  </div>
-                ))}
-            </div>
+            {/* Duplicate Secondary Pane when the same document is split into both panes */}
+            {isSplitActive && secondaryDocId && secondaryDocId === primaryDocId && (
+              <div
+                key={`duplicate-secondary-${secondaryDocId}`}
+                style={{ order: 3 }}
+                className={
+                  splitMode === 'vertical'
+                    ? 'flex-1 h-full overflow-hidden min-w-0'
+                    : 'flex-1 w-full overflow-y-auto min-h-0'
+                }
+                data-testid="secondary-pane-wrapper"
+              >
+                {renderPane(
+                  secondaryDocId,
+                  splitMode === 'vertical' ? 'Right Pane' : 'Bottom Pane',
+                  closeSplit,
+                  false,
+                  !isByPath
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
