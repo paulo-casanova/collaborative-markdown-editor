@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import * as documentsApi from '../../src/api/documents';
 import * as reviewsApi from '../../src/api/reviews';
-import { computeCommentsSignature } from '../../src/pages/ReaderPage';
+import { computeCommentsSignature, refreshReaderDocumentQueries } from '../../src/pages/ReaderPage';
 import type { CommentRecord } from '../../src/review/types';
 import { useReviewStore } from '../../src/stores/reviewStore';
 import { CodeMirrorEditorAdapter } from '../../src/components/editor/codemirror/editorAdapter';
@@ -666,6 +666,24 @@ describe('Issue #19 & Reader Refresh: Refresh Button & Comment Updates Polling',
       // Because displayedContent already matches server content, no refresh banner or refresh click is needed
       expect(hasNewVersion).toBe(false);
       expect(refreshReason).toBeNull();
+    });
+
+    it('invalidates and refetches document revision history when reloading document content', async () => {
+      const docId = 'doc-history-refresh-test';
+      const queryClient = new QueryClient();
+      const refetchDoc = vi.fn().mockResolvedValue({});
+
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const refetchSpy = vi.spyOn(queryClient, 'refetchQueries');
+
+      await refreshReaderDocumentQueries(queryClient, docId, refetchDoc);
+
+      expect(refetchDoc).toHaveBeenCalledTimes(1);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['document-revisions', docId] });
+      expect(refetchSpy).toHaveBeenCalledWith({ queryKey: ['document-revisions', docId] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['document-revision', docId] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['reader-comments', docId] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['reader-suggestions', docId] });
     });
   });
 });

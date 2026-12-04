@@ -110,6 +110,27 @@ const EMPTY_COMMENTS: CommentRecord[] = [];
 const EMPTY_SUGGESTIONS: SuggestionRecord[] = [];
 const EMPTY_REVISIONS: DocumentRevisionSummary[] = [];
 
+export async function refreshReaderDocumentQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  documentId: string | undefined,
+  refetchDoc: () => Promise<unknown>
+): Promise<void> {
+  await Promise.all([
+    refetchDoc(),
+    documentId
+      ? Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['reader-comments', documentId] }),
+          queryClient.refetchQueries({ queryKey: ['reader-comments', documentId] }),
+          queryClient.invalidateQueries({ queryKey: ['reader-suggestions', documentId] }),
+          queryClient.refetchQueries({ queryKey: ['reader-suggestions', documentId] }),
+          queryClient.invalidateQueries({ queryKey: ['document-revisions', documentId] }),
+          queryClient.refetchQueries({ queryKey: ['document-revisions', documentId] }),
+          queryClient.invalidateQueries({ queryKey: ['document-revision', documentId] }),
+        ])
+      : Promise.resolve(),
+  ]);
+}
+
 export function computeCommentsSignature(comments: CommentRecord[] = []): string {
   if (!comments || comments.length === 0) return '';
   return comments
@@ -611,17 +632,7 @@ export const ReaderPage: React.FC = () => {
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      await Promise.all([
-        refetch(),
-        document?.id
-          ? Promise.all([
-              queryClient.invalidateQueries({ queryKey: ['reader-comments', document.id] }),
-              queryClient.refetchQueries({ queryKey: ['reader-comments', document.id] }),
-              queryClient.invalidateQueries({ queryKey: ['reader-suggestions', document.id] }),
-              queryClient.refetchQueries({ queryKey: ['reader-suggestions', document.id] }),
-            ])
-          : Promise.resolve(),
-      ]);
+      await refreshReaderDocumentQueries(queryClient, document?.id, refetch);
       setHasNewVersion(false);
       setRefreshReason(null);
     } finally {
@@ -766,6 +777,7 @@ export const ReaderPage: React.FC = () => {
 
             queryClient.invalidateQueries({ queryKey: ['doc-reader'] });
             queryClient.invalidateQueries({ queryKey: ['document'] });
+            queryClient.invalidateQueries({ queryKey: ['document-revisions', targetDocId] });
             queryClient.invalidateQueries({ queryKey: ['recent-documents'] });
             queryClient.invalidateQueries({ queryKey: ['recents'] });
             setHasNewVersion(true);
@@ -840,6 +852,7 @@ export const ReaderPage: React.FC = () => {
 
           queryClient.invalidateQueries({ queryKey: ['doc-reader'] });
           queryClient.invalidateQueries({ queryKey: ['document'] });
+          queryClient.invalidateQueries({ queryKey: ['document-revisions', targetDocId] });
           queryClient.invalidateQueries({ queryKey: ['recent-documents'] });
           queryClient.invalidateQueries({ queryKey: ['recents'] });
           queryClient.invalidateQueries({ queryKey: ['reader-suggestions', targetDocId] });
@@ -1402,6 +1415,7 @@ export const ReaderPage: React.FC = () => {
       if (effectiveDocId) {
         queryClient.invalidateQueries({ queryKey: ['reader-suggestions', effectiveDocId] });
         queryClient.invalidateQueries({ queryKey: ['document', effectiveDocId] });
+        queryClient.invalidateQueries({ queryKey: ['document-revisions', effectiveDocId] });
       }
       queryClient.invalidateQueries({ queryKey: ['document-by-path'] });
       queryClient.invalidateQueries({ queryKey: ['recent-documents'] });
@@ -2273,7 +2287,12 @@ export const ReaderPage: React.FC = () => {
 
             {/* Revision History */}
             <button
-              onClick={() => setHistoryModalOpen(true)}
+              onClick={() => {
+                setHistoryModalOpen(true);
+                if (docId) {
+                  queryClient.invalidateQueries({ queryKey: ['document-revisions', docId] });
+                }
+              }}
               className={`p-1.5 rounded-lg border transition-colors ${
                 isHistorical
                   ? 'bg-indigo-500/10 border-indigo-500/40 text-indigo-600 dark:text-indigo-400 shadow-xs'
