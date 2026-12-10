@@ -22,6 +22,7 @@ add_library(cme_core
     src/document/integrity_verifier.cpp
     src/document/entity_extractor.cpp
     src/renderer/markdown_renderer.cpp
+    src/renderer/tikz_renderer.cpp
     src/admin/admin_service.cpp
     src/collab/crdt_doc.cpp
     src/collab/document_room.cpp

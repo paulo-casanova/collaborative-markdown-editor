@@ -89,6 +89,13 @@ import {
   findHeadingElement,
 } from '../components/navigation/DocumentOutline';
 import { renderMermaidSvg } from '../components/editor/utils/mermaidRenderer';
+import {
+  renderTikzDiagram,
+  getCachedTikzResult,
+  parseTikzFenceInfo,
+  TikzRenderError,
+  TikzThemeMode,
+} from '../components/editor/utils/tikzRenderer';
 import { parseGanttMarkdown } from '../utils/ganttParser';
 import { renderVegaGantt, copyGanttAsPng } from '../components/editor/utils/vegaGanttTemplate';
 import {
@@ -2824,6 +2831,13 @@ export function renderMarkdown(
             startBlockLine,
             endBlockLine
           );
+        } else if (parseTikzFenceInfo(rawInfo).isTikz) {
+          const tikzInfo = parseTikzFenceInfo(rawInfo);
+          addBlock(
+            <TikzBlock key={`tikz-${startBlockLine}`} source={code} themeMode={tikzInfo.theme} />,
+            startBlockLine,
+            endBlockLine
+          );
         } else if (rawInfo === 'gantt' || rawInfo === 'hierarchical-gantt') {
           addBlock(
             <VegaGanttBlock key={`gantt-${startBlockLine}`} source={code} />,
@@ -3078,26 +3092,200 @@ export function renderMarkdown(
       }
       const endBlockLine = i - 1;
 
+      const renderQuoteBodyBlocks = (bodyLines: string[], keyPrefix: string): React.ReactNode[] => {
+        const innerBlocks: React.ReactNode[] = [];
+        let currentPara: string[] = [];
+        let qActiveIndents: number[] = [0];
+        const qOlCounters = new Map<number, number>();
+
+        const getQuoteListLevel = (indentStr: string): number => {
+          const spaces = indentStr.replace(/\t/g, '  ').length;
+          if (spaces === 0) {
+            qActiveIndents = [0];
+            for (const k of Array.from(qOlCounters.keys())) {
+              if (k > 0) qOlCounters.delete(k);
+            }
+            return 0;
+          }
+          if (spaces > qActiveIndents[qActiveIndents.length - 1]) {
+            qActiveIndents.push(spaces);
+            return qActiveIndents.length - 1;
+          }
+          while (
+            qActiveIndents.length > 1 &&
+            qActiveIndents[qActiveIndents.length - 1] > spaces
+          ) {
+            qActiveIndents.pop();
+          }
+          if (spaces > qActiveIndents[qActiveIndents.length - 1]) {
+            qActiveIndents.push(spaces);
+          }
+          const level = qActiveIndents.length - 1;
+          for (const k of Array.from(qOlCounters.keys())) {
+            if (k > level) qOlCounters.delete(k);
+          }
+          return level;
+        };
+
+        const flushPara = (idx: number) => {
+          if (currentPara.length === 0) return;
+          const paraText = currentPara.join(' ');
+          currentPara = [];
+          qActiveIndents = [0];
+          qOlCounters.clear();
+          innerBlocks.push(
+            <p key={`${keyPrefix}-p-${idx}`} className="my-1.5 first:mt-0 last:mb-0 leading-relaxed">
+              {renderInlineFormatted(
+                paraText,
+                currentDocTarget,
+                currentDocMarkdown,
+                currentDocPath,
+                true,
+                reviewQuotes
+              )}
+            </p>
+          );
+        };
+
+        for (let qIdx = 0; qIdx < bodyLines.length; qIdx++) {
+          const qLine = bodyLines[qIdx];
+
+          if (qLine.trim() === '') {
+            flushPara(qIdx);
+            continue;
+          }
+
+          // Task list item inside quote/callout
+          const qTaskMatch = qLine.match(/^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.+)$/);
+          if (qTaskMatch) {
+            flushPara(qIdx);
+            const level = getQuoteListLevel(qTaskMatch[1]);
+            qOlCounters.delete(level);
+            const checked = qTaskMatch[2].toLowerCase() === 'x';
+            innerBlocks.push(
+              <div
+                key={`${keyPrefix}-task-${qIdx}`}
+                className="flex items-center gap-2 my-1 text-sm"
+                style={{ marginLeft: `${level * 1.5}rem` }}
+                data-testid="reader-task-item"
+                data-level={level}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  readOnly
+                  className="rounded text-cme-primary border-cme-border-base focus:ring-0"
+                />
+                <span className={checked ? 'line-through text-cme-text-muted' : ''}>
+                  {renderInlineFormatted(
+                    qTaskMatch[3],
+                    currentDocTarget,
+                    currentDocMarkdown,
+                    currentDocPath,
+                    true,
+                    reviewQuotes
+                  )}
+                </span>
+              </div>
+            );
+            continue;
+          }
+
+          // Ordered list item inside quote/callout
+          const qOlMatch = qLine.match(/^(\s*)(\d+)[.)](?:\s+(.*))?$/);
+          if (qOlMatch) {
+            flushPara(qIdx);
+            const level = getQuoteListLevel(qOlMatch[1]);
+            const parsedNum = parseInt(qOlMatch[2], 10);
+            const prevCount = qOlCounters.get(level) || 0;
+            let effectiveNum: number;
+            if (prevCount === 0) {
+              effectiveNum = isNaN(parsedNum) ? 1 : parsedNum;
+            } else if (!isNaN(parsedNum) && parsedNum > 1 && parsedNum !== prevCount) {
+              effectiveNum = parsedNum;
+            } else {
+              effectiveNum = prevCount + 1;
+            }
+            qOlCounters.set(level, effectiveNum);
+
+            const olStyleType =
+              level % 3 === 1 ? 'lower-alpha' : level % 3 === 2 ? 'lower-roman' : 'decimal';
+            const marginRem = 1.25 + level * 1.5;
+
+            innerBlocks.push(
+              <li
+                key={`${keyPrefix}-ol-${qIdx}`}
+                className={`text-sm my-0.5 ${level === 0 ? 'ml-5 list-decimal' : ''}`}
+                style={{
+                  marginLeft: `${marginRem}rem`,
+                  listStyleType: olStyleType,
+                  counterSet: `list-item ${effectiveNum}`,
+                }}
+                value={effectiveNum}
+                data-testid="reader-list-item"
+                data-list-type="ordered"
+                data-level={level}
+              >
+                {renderInlineFormatted(
+                  qOlMatch[3] || '',
+                  currentDocTarget,
+                  currentDocMarkdown,
+                  currentDocPath,
+                  true,
+                  reviewQuotes
+                )}
+              </li>
+            );
+            continue;
+          }
+
+          // Unordered list item inside quote/callout
+          const qUlMatch = qLine.match(/^(\s*)([-*+])(?:\s+(.*))?$/);
+          if (qUlMatch) {
+            flushPara(qIdx);
+            const level = getQuoteListLevel(qUlMatch[1]);
+            qOlCounters.delete(level);
+            const ulStyleType =
+              level % 3 === 1 ? 'circle' : level % 3 === 2 ? 'square' : 'disc';
+            const marginRem = 1.0 + level * 1.5;
+
+            innerBlocks.push(
+              <li
+                key={`${keyPrefix}-ul-${qIdx}`}
+                className={`text-sm my-0.5 ${level === 0 ? 'ml-4 list-disc' : ''}`}
+                style={{
+                  marginLeft: `${marginRem}rem`,
+                  listStyleType: ulStyleType,
+                }}
+                data-testid="reader-list-item"
+                data-list-type="unordered"
+                data-level={level}
+              >
+                {renderInlineFormatted(
+                  qUlMatch[3] || '',
+                  currentDocTarget,
+                  currentDocMarkdown,
+                  currentDocPath,
+                  true,
+                  reviewQuotes
+                )}
+              </li>
+            );
+            continue;
+          }
+
+          currentPara.push(qLine);
+        }
+
+        flushPara(bodyLines.length);
+        return innerBlocks;
+      };
+
       // Check if this blockquote is a GFM Alert / Obsidian Callout (e.g. > [!NOTE])
       const calloutMeta = quoteLines.length > 0 ? parseCalloutHeader(quoteLines[0]) : null;
       if (calloutMeta) {
         const CalloutIcon = getCalloutReactIcon(calloutMeta.type);
-        const contentLines = quoteLines.slice(1);
-        const paragraphs: string[] = [];
-        let currentPara: string[] = [];
-        for (const qLine of contentLines) {
-          if (qLine.trim() === '') {
-            if (currentPara.length > 0) {
-              paragraphs.push(currentPara.join(' '));
-              currentPara = [];
-            }
-          } else {
-            currentPara.push(qLine);
-          }
-        }
-        if (currentPara.length > 0) {
-          paragraphs.push(currentPara.join(' '));
-        }
+        const contentBlocks = renderQuoteBodyBlocks(quoteLines.slice(1), `callout-${startBlockLine}`);
 
         addBlock(
           <div
@@ -3118,20 +3306,9 @@ export function renderMarkdown(
                 )}
               </span>
             </div>
-            {paragraphs.length > 0 && (
+            {contentBlocks.length > 0 && (
               <div className="cme-callout-content space-y-2 text-sm leading-relaxed">
-                {paragraphs.map((para, pIdx) => (
-                  <p key={pIdx} className="my-1.5 first:mt-0 last:mb-0">
-                    {renderInlineFormatted(
-                      para,
-                      currentDocTarget,
-                      currentDocMarkdown,
-                      currentDocPath,
-                      true,
-                      reviewQuotes
-                    )}
-                  </p>
-                ))}
+                {contentBlocks}
               </div>
             )}
           </div>,
@@ -3141,40 +3318,15 @@ export function renderMarkdown(
         continue;
       }
 
-      const paragraphs: string[] = [];
-      let currentPara: string[] = [];
-      for (const qLine of quoteLines) {
-        if (qLine.trim() === '') {
-          if (currentPara.length > 0) {
-            paragraphs.push(currentPara.join(' '));
-            currentPara = [];
-          }
-        } else {
-          currentPara.push(qLine);
-        }
-      }
-      if (currentPara.length > 0) {
-        paragraphs.push(currentPara.join(' '));
-      }
+      const quoteBlocks = renderQuoteBodyBlocks(quoteLines, `quote-${startBlockLine}`);
 
       addBlock(
         <blockquote
           key={`quote-${startBlockLine}`}
           className="my-3 pl-4 border-l-4 border-cme-primary italic text-cme-text-muted bg-cme-primary/5 py-2 rounded-r-lg space-y-2"
         >
-          {paragraphs.length > 0 ? (
-            paragraphs.map((para, pIdx) => (
-              <p key={pIdx} className="my-1.5 first:mt-0 last:mb-0 leading-relaxed">
-                {renderInlineFormatted(
-                  para,
-                  currentDocTarget,
-                  currentDocMarkdown,
-                  currentDocPath,
-                  true,
-                  reviewQuotes
-                )}
-              </p>
-            ))
+          {quoteBlocks.length > 0 ? (
+            quoteBlocks
           ) : (
             <p className="my-1.5 first:mt-0 last:mb-0 leading-relaxed">&nbsp;</p>
           )}
@@ -3282,6 +3434,7 @@ export function renderMarkdown(
     const taskMatch = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.+)$/);
     if (taskMatch) {
       const level = getListLevel(taskMatch[1]);
+      olCounters.delete(level);
       const checked = taskMatch[2].toLowerCase() === 'x';
       addBlock(
         <div
@@ -3337,6 +3490,7 @@ export function renderMarkdown(
           style={{
             marginLeft: `${marginRem}rem`,
             listStyleType: olStyleType,
+            counterSet: `list-item ${effectiveNum}`,
           }}
           value={effectiveNum}
           data-testid="reader-list-item"
@@ -3356,6 +3510,7 @@ export function renderMarkdown(
     const ulMatch = line.match(/^(\s*)([-*+])(?:\s+(.*))?$/);
     if (ulMatch) {
       const level = getListLevel(ulMatch[1]);
+      olCounters.delete(level);
       const ulStyleType =
         level % 3 === 1 ? 'circle' : level % 3 === 2 ? 'square' : 'disc';
       const marginRem = 1.0 + level * 1.5;
@@ -4456,6 +4611,90 @@ export const MermaidBlock: React.FC<{ source: string }> = ({ source }) => {
       data-testid="mermaid-viewer"
       dangerouslySetInnerHTML={{ __html: svg }}
     />
+  );
+};
+
+// TikZ diagram container (renders cached server-compiled SVG via sandboxed <img>)
+export const TikzBlock: React.FC<{ source: string; themeMode?: TikzThemeMode }> = ({
+  source,
+  themeMode = 'invert',
+}) => {
+  const initialCached = getCachedTikzResult(source);
+  const [svgUrl, setSvgUrl] = useState<string>(initialCached?.url || '');
+  const [loading, setLoading] = useState<boolean>(!initialCached);
+  const [error, setError] = useState<{ message: string; details: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const cached = getCachedTikzResult(source);
+    if (cached) {
+      setSvgUrl(cached.url);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    renderTikzDiagram(source)
+      .then((res) => {
+        if (active) {
+          setSvgUrl(res.url);
+          setLoading(false);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          const message = err instanceof Error ? err.message : 'TikZ compilation failed';
+          const details = err instanceof TikzRenderError ? err.details : '';
+          setError({ message, details });
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [source]);
+
+  if (error) {
+    return (
+      <div
+        className="my-4 p-4 border border-rose-500/20 bg-rose-500/10 rounded-xl text-xs text-rose-500 font-mono space-y-1.5"
+        data-testid="tikz-error"
+      >
+        <div className="font-semibold">Failed to render TikZ diagram: {error.message}</div>
+        {error.details && error.details !== error.message && (
+          <pre className="text-[11px] whitespace-pre-wrap opacity-85 bg-rose-500/5 p-2 rounded border border-rose-500/20 overflow-x-auto">
+            {error.details}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`tikz-svg-container my-6 p-4 rounded-xl border border-cme-border-base overflow-x-auto flex justify-center ${
+        themeMode === 'paper' ? 'bg-white' : 'bg-cme-bg-surface'
+      }`}
+      data-testid="tikz-viewer"
+    >
+      {loading || !svgUrl ? (
+        <div className="py-6 text-xs font-mono text-cme-text-muted animate-pulse">
+          Compiling TikZ diagram...
+        </div>
+      ) : (
+        <img
+          src={svgUrl}
+          alt="TikZ diagram"
+          className={`max-w-full h-auto block${
+            themeMode === 'invert' ? ' dark:invert dark:hue-rotate-180' : ''
+          }`}
+        />
+      )}
+    </div>
   );
 };
 

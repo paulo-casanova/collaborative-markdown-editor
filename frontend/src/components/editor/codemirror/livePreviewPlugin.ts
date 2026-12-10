@@ -13,6 +13,7 @@ import {
 import {
   MathBlockWidget,
   MermaidBlockWidget,
+  TikzBlockWidget,
   GanttBlockWidget,
   WikiLinkWidget,
   TaskCheckboxWidget,
@@ -35,6 +36,7 @@ export { setRawTablePos };
 import { parseCalloutHeader } from '../../../utils/calloutUtils';
 import { parsePillSyntax } from '../../../utils/pillUtils';
 import { parseImageTarget } from '../../../utils/imageDimensions';
+import { parseTikzFenceInfo } from '../utils/tikzRenderer';
 import { slugify } from '../../navigation/DocumentOutline';
 import {
   validateLinkTarget,
@@ -213,6 +215,18 @@ export function buildLivePreviewDecorations(
                 blockEndTo,
                 Decoration.replace({
                   widget: new MermaidBlockWidget(code.trim(), blockStartFrom, blockEndTo, isDark),
+                  block: true,
+                })
+              );
+            }
+          } else if (parseTikzFenceInfo(rawInfo).isTikz) {
+            if (code.trim().length > 0) {
+              const tikzInfo = parseTikzFenceInfo(rawInfo);
+              addReplace(
+                blockStartFrom,
+                blockEndTo,
+                Decoration.replace({
+                  widget: new TikzBlockWidget(code.trim(), rawInfo.trim(), tikzInfo.theme, blockStartFrom, blockEndTo, isDark),
                   block: true,
                 })
               );
@@ -418,6 +432,7 @@ export function buildLivePreviewDecorations(
 
   const activeListIndents: number[] = [0];
   const olCounters = new Map<number, number>();
+  let wasInBlockquote = false;
 
   const getListLevel = (indentStr: string): number => {
     const spaces = indentStr.replace(/\t/g, '  ').length;
@@ -441,9 +456,12 @@ export function buildLivePreviewDecorations(
     }
     if (spaces > activeListIndents[activeListIndents.length - 1]) {
       activeListIndents.push(spaces);
-      return activeListIndents.length - 1;
     }
-    return activeListIndents.length - 1;
+    const level = activeListIndents.length - 1;
+    for (const k of Array.from(olCounters.keys())) {
+      if (k > level) olCounters.delete(k);
+    }
+    return level;
   };
 
   // 4. Line-by-line inspection for headings, task lists, dividers, inline formatting
@@ -471,6 +489,9 @@ export function buildLivePreviewDecorations(
 
     // 4a. Horizontal Rule: ---, ***, ___, - - -, * * *, etc.
     if (/^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(lineText.trim())) {
+      olCounters.clear();
+      activeListIndents.length = 1;
+      activeListIndents[0] = 0;
       if (!cursorOnLine) {
         addReplace(
           lineFrom,
@@ -572,14 +593,26 @@ export function buildLivePreviewDecorations(
     }
 
     // 4c. Blockquote & GFM Alerts / Obsidian Callouts: > text
-    const quoteMatch = /^(\s*>\s*)(.*)$/.exec(lineText);
+    // Match optional leading spaces, '>', and at most one optional space so nested list indentation is preserved.
+    const quoteMatch = /^(\s*>[ \t]?)(.*)$/.exec(lineText);
     const isBlockquoteLine = Boolean(quoteMatch);
+    let isCalloutHeaderLine = false;
+    if (isBlockquoteLine !== wasInBlockquote) {
+      olCounters.clear();
+      activeListIndents.length = 1;
+      activeListIndents[0] = 0;
+      wasInBlockquote = isBlockquoteLine;
+    }
     if (quoteMatch) {
       const markerLen = quoteMatch[1].length;
       const innerText = quoteMatch[2];
       const calloutMeta = parseCalloutHeader(innerText);
 
       if (calloutMeta) {
+        isCalloutHeaderLine = true;
+        olCounters.clear();
+        activeListIndents.length = 1;
+        activeListIndents[0] = 0;
         if (!cursorOnLine) {
           // In Live Preview, render the alert banner when cursor is not on this header line
           addReplace(lineFrom, lineTo, Decoration.replace({
@@ -642,10 +675,12 @@ export function buildLivePreviewDecorations(
       replacedRanges.push({ from: cFrom, to: cTo });
     }
 
-    // 4d0. Ordered & unordered list tracking & hierarchical markers
-    const olMatch = /^(\s*)(\d+)([.)])(?:\s+(.*))?$/.exec(lineText);
-    const isTaskList = /^(\s*[-*+]\s+)\[([ xX])\](?:\s+.*|\s*)$/.test(lineText);
-    const ulMatch = !olMatch && !isTaskList ? /^(\s*)([-*+])(?:\s+(.*)|\s*$)/.exec(lineText) : null;
+    // 4d0. Ordered & unordered list tracking & hierarchical markers (including inside blockquotes/callouts)
+    const listContentOffset = quoteMatch && !isCalloutHeaderLine ? quoteMatch[1].length : 0;
+    const listLineText = quoteMatch && !isCalloutHeaderLine ? quoteMatch[2] : lineText;
+    const olMatch = !isCalloutHeaderLine ? /^(\s*)(\d+)([.)])(?:\s+(.*))?$/.exec(listLineText) : null;
+    const isTaskList = !isCalloutHeaderLine && /^(\s*[-*+]\s+)\[([ xX])\](?:\s+.*|\s*)$/.test(listLineText);
+    const ulMatch = !isCalloutHeaderLine && !olMatch && !isTaskList ? /^(\s*)([-*+])(?:\s+(.*)|\s*$)/.exec(listLineText) : null;
 
     if (olMatch) {
       const indentStr = olMatch[1];
@@ -672,7 +707,7 @@ export function buildLivePreviewDecorations(
             : `${effectiveNum}${delimiter}`;
 
         if (!cursorOnLine) {
-          const markerFrom = lineFrom + indentStr.length;
+          const markerFrom = lineFrom + listContentOffset + indentStr.length;
           const markerTo = markerFrom + numStr.length + delimiter.length;
           addReplace(
             markerFrom,
@@ -698,7 +733,7 @@ export function buildLivePreviewDecorations(
       }
 
       if (!cursorOnLine) {
-        const markerFrom = lineFrom + indentStr.length;
+        const markerFrom = lineFrom + listContentOffset + indentStr.length;
         const markerTo = markerFrom + markerChar.length;
         addReplace(
           markerFrom,
@@ -708,8 +743,8 @@ export function buildLivePreviewDecorations(
           })
         );
       }
-    } else {
-      const ulOrContMatch = /^(\s+)(?:[-*+]\s+|\S)/.exec(lineText);
+    } else if (!isCalloutHeaderLine) {
+      const ulOrContMatch = /^(\s+)(?:[-*+]\s+|\S)/.exec(listLineText);
       if (ulOrContMatch && olCounters.size > 0) {
         const spaces = ulOrContMatch[1].replace(/\t/g, '  ').length;
         for (let k = activeListIndents.length - 1; k >= 0; k--) {
@@ -724,11 +759,11 @@ export function buildLivePreviewDecorations(
       }
     }
 
-    // 4e. Task list checkbox: - [ ] or - [x]
-    const taskMatch = /^(\s*[-*+]\s+)\[([ xX])\]\s+/.exec(lineText);
+    // 4e. Task list checkbox: - [ ] or - [x] (including inside blockquotes/callouts)
+    const taskMatch = !isCalloutHeaderLine ? /^(\s*[-*+]\s+)\[([ xX])\]\s+/.exec(listLineText) : null;
     if (taskMatch) {
       const prefixLen = taskMatch[1].length;
-      const boxStart = lineFrom + prefixLen;
+      const boxStart = lineFrom + listContentOffset + prefixLen;
       const boxEnd = boxStart + 3; // "[ ]" or "[x]"
       const isChecked = taskMatch[2].toLowerCase() === 'x';
 

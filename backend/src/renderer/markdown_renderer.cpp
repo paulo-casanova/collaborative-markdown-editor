@@ -159,8 +159,11 @@ struct RenderContext {
     // Code block state
     bool in_code_block{false};
     bool is_mermaid{false};
+    bool is_tikz{false};
+    std::string tikz_theme{"invert"};
     std::string code_lang;
     std::string code_buf;
+    const RenderOptions* options{nullptr};
 
     // Math state
     bool in_inline_math{false};
@@ -186,7 +189,7 @@ struct RenderContext {
             heading_plain.append(text);
         } else if (in_inline_math || in_display_math) {
             math_buf.append(text);
-        } else if (is_mermaid) {
+        } else if (is_mermaid || is_tikz) {
             code_buf.append(text);
         } else if (in_code_block) {
             output.append(escape_html(text));
@@ -200,8 +203,8 @@ struct RenderContext {
     void append_raw(std::string_view raw) {
         if (in_heading) {
             heading_html.append(raw);
-        } else if (is_mermaid || in_inline_math || in_display_math) {
-            // No raw markup inside math or mermaid blocks
+        } else if (is_mermaid || is_tikz || in_inline_math || in_display_math) {
+            // No raw markup inside math, mermaid, or tikz blocks
         } else if (in_img) {
             // Ignore tags in image alt
         } else {
@@ -258,15 +261,31 @@ int enter_block_cb(MD_BLOCKTYPE type, void* detail, void* userdata) {
             auto* d = static_cast<MD_BLOCK_CODE_DETAIL*>(detail);
             ctx->in_code_block = true;
             ctx->code_buf.clear();
+            ctx->is_mermaid = false;
+            ctx->is_tikz = false;
+            ctx->tikz_theme = "invert";
+            std::string full_info;
+            if (d && d->info.text) {
+                full_info = std::string(d->info.text, d->info.size);
+            }
             if (d && d->lang.text) {
                 ctx->code_lang = std::string(d->lang.text, d->lang.size);
             } else {
                 ctx->code_lang.clear();
             }
-            if (ctx->code_lang == "mermaid") {
+            std::string lower_lang = ctx->code_lang;
+            for (char& c : lower_lang) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lower_lang == "mermaid") {
                 ctx->is_mermaid = true;
+            } else if (lower_lang == "tikz") {
+                ctx->is_tikz = true;
+                std::string lower_info = full_info;
+                for (char& c : lower_info) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lower_info.find("theme=paper") != std::string::npos ||
+                    lower_info.find("theme=light") != std::string::npos) {
+                    ctx->tikz_theme = "paper";
+                }
             } else {
-                ctx->is_mermaid = false;
                 ctx->append_raw("<pre><code");
                 if (!ctx->code_lang.empty()) {
                     ctx->append_raw(" class=\"language-" + escape_html(ctx->code_lang) + "\"");
@@ -362,6 +381,24 @@ int leave_block_cb(MD_BLOCKTYPE type, void* detail, void* userdata) {
                 ctx->output.append(escape_html(ctx->code_buf));
                 ctx->output.append("\n</div>\n");
                 ctx->is_mermaid = false;
+            } else if (ctx->is_tikz) {
+                std::optional<std::string> svg;
+                if (ctx->options && ctx->options->tikz_svg_resolver) {
+                    svg = ctx->options->tikz_svg_resolver(ctx->code_buf);
+                }
+                if (svg.has_value() && !svg->empty()) {
+                    std::string cls = (ctx->tikz_theme == "paper")
+                        ? "cme-tikz-diagram cme-tikz-paper"
+                        : "cme-tikz-diagram cme-tikz-invert";
+                    ctx->output.append("<div class=\"" + cls + "\">\n");
+                    ctx->output.append(*svg);
+                    ctx->output.append("\n</div>\n");
+                } else {
+                    ctx->output.append("<div class=\"cme-tikz-fallback\"><pre><code class=\"language-tikz\">");
+                    ctx->output.append(escape_html(ctx->code_buf));
+                    ctx->output.append("</code></pre></div>\n");
+                }
+                ctx->is_tikz = false;
             } else {
                 ctx->append_raw("</code></pre>\n");
             }
@@ -546,7 +583,7 @@ int text_cb(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata)
             ctx->append_raw("<br />\n");
             break;
         case MD_TEXT_SOFTBR:
-            if (ctx->is_mermaid) {
+            if (ctx->is_mermaid || ctx->is_tikz) {
                 ctx->code_buf.push_back('\n');
             } else if (ctx->in_code_block) {
                 ctx->output.push_back('\n');
@@ -776,6 +813,25 @@ std::string wrap_standalone(
        << "      background: var(--code-bg);\n"
        << "      padding: 1rem;\n"
        << "      border-radius: 6px;\n"
+       << "    }\n"
+       << "    .cme-tikz-diagram {\n"
+       << "      text-align: center;\n"
+       << "      margin: 1.5rem 0;\n"
+       << "      padding: 1rem;\n"
+       << "      border: 1px solid var(--border-color);\n"
+       << "      border-radius: 8px;\n"
+       << "      overflow-x: auto;\n"
+       << "    }\n"
+       << "    .cme-tikz-diagram svg {\n"
+       << "      max-width: 100%;\n"
+       << "      height: auto;\n"
+       << "    }\n"
+       << "    .cme-tikz-paper {\n"
+       << "      background: #ffffff;\n"
+       << "      color: #0f172a;\n"
+       << "    }\n"
+       << "    @media (prefers-color-scheme: dark) {\n"
+       << "      .cme-tikz-invert svg { filter: invert(1) hue-rotate(180deg); }\n"
        << "    }\n"
        << "    .katex-display {\n"
        << "      margin: 1rem 0;\n"
@@ -1038,7 +1094,25 @@ std::string render_callouts_in_html(std::string_view html) {
             if (c_start != std::string::npos) {
                 trimmed_content = trimmed_content.substr(c_start);
             }
-            if (!trimmed_content.empty() && trimmed_content.rfind("<p>", 0) != 0) {
+            // If md4c closed the callout header <p>[!TYPE]</p> before a list/block element, strip the leading </p>.
+            if (trimmed_content.rfind("</p>", 0) == 0) {
+                trimmed_content = trimmed_content.substr(4);
+                size_t next_start = trimmed_content.find_first_not_of(" \t\n\r");
+                if (next_start != std::string::npos) {
+                    trimmed_content = trimmed_content.substr(next_start);
+                } else {
+                    trimmed_content.clear();
+                }
+            }
+            auto starts_with_block = [](const std::string& s) {
+                return s.rfind("<p", 0) == 0 || s.rfind("<ol", 0) == 0 ||
+                       s.rfind("<ul", 0) == 0 || s.rfind("<div", 0) == 0 ||
+                       s.rfind("<pre", 0) == 0 || s.rfind("<table", 0) == 0 ||
+                       s.rfind("<blockquote", 0) == 0 || s.rfind("<hr", 0) == 0 ||
+                       (s.size() >= 3 && s[0] == '<' && (s[1] == 'h' || s[1] == 'H') &&
+                        s[2] >= '1' && s[2] <= '6');
+            };
+            if (!trimmed_content.empty() && !starts_with_block(trimmed_content)) {
                 clean_content = "<p>" + trimmed_content;
             } else {
                 clean_content = trimmed_content;
@@ -1303,6 +1377,7 @@ std::string MarkdownRenderer::render_to_html(
     };
 
     RenderContext ctx;
+    ctx.options = &options;
     md_parse(normalized_input.data(), static_cast<MD_SIZE>(normalized_input.size()), &parser, &ctx);
 
     std::string processed_output = render_callouts_in_html(render_pills_in_html(ctx.output));

@@ -355,6 +355,37 @@ sequenceDiagram
 
 ---
 
+## 10.5. LaTeX TikZ Diagrams (`tikz`)
+
+When enabled on the server (`tikz.enabled: true` with the `cme-tikz-renderer` sidecar), CME renders publication-grade **TikZ** vector diagrams directly from ```` ```tikz ```` fences and caches the compiled SVGs content-addressed by SHA-256 on the server (`<storage.root_path>/cache/tikz/`) as well as in browser HTTP cache.
+
+### Authoring Syntax
+Write standard TikZ using normal `\usetikzlibrary{...}` (and allowlisted `\usepackage{...}` such as `pgfplots`, `circuitikz`, or `tikz-cd`):
+
+````markdown
+```tikz
+\usetikzlibrary{arrows.meta,positioning}
+\begin{tikzpicture}[node distance=1.6cm]
+  \node (client) [draw, rounded corners, minimum width=2cm] {Client};
+  \node (server) [draw, rounded corners, minimum width=2cm, right=of client] {CME Server};
+  \draw[-{Stealth}, thick] (client) -- (server);
+\end{tikzpicture}
+```
+````
+
+### Dark Mode Handling
+* By default, compiled transparent-background SVGs are inverted in dark mode (`invert(1) hue-rotate(180deg)`) so black ink remains crisp without compiling twice.
+* For color-sensitive diagrams where inversion is undesired, add `theme=paper` to the opening fence to display the SVG on a light paper card:
+  ````markdown
+  ```tikz theme=paper
+  \begin{tikzpicture}
+    \fill[blue!30] (0,0) rectangle (2,1);
+  \end{tikzpicture}
+  ```
+  ````
+
+---
+
 ## 11. Interactive Hierarchical Gantt Charts (`gantt`)
 
 CME provides a native, interactive **Hierarchical Gantt Chart** engine built on [Vega](https://vega.github.io/vega/), inspired by Madison Giammaria's hierarchical Gantt visualizations ([Giammaria/Vega-Visuals](https://github.com/Giammaria/Vega-Visuals)).
@@ -605,4 +636,5 @@ flowchart LR
 | **Code Transclusion** | ```` ```snippet="path" ```` | CME Extension | Full (Dynamic repo sync) |
 | **LaTeX Mathematics** | `$E = mc^2$` and `$$...$$` | LaTeX / KaTeX | Full (Inline and display equations) |
 | **Diagrams as Code** | ```` ```mermaid ```` | Mermaid.js | Full (11 diagram types with dark/light themes) |
+| **TikZ Vector Diagrams** | ```` ```tikz ```` | LaTeX / TikZ | Full (Sandboxed sidecar + SHA-256 SVG cache + dark mode inversion) |
 | **Hierarchical Gantt** | ```` ```gantt ```` | Vega / Giammaria | Full (Multi-level tree, durations, dependencies, @mentions) |

@@ -2,6 +2,12 @@ import { WidgetType, EditorView } from '@codemirror/view';
 import { StateEffect } from '@codemirror/state';
 import katex from 'katex';
 import { renderMermaidSvg, getCachedMermaidSvg } from '../utils/mermaidRenderer';
+import {
+  renderTikzDiagram,
+  getCachedTikzResult,
+  TikzRenderError,
+  TikzThemeMode,
+} from '../utils/tikzRenderer';
 import { parseGanttMarkdown } from '../../../utils/ganttParser';
 import { renderVegaGantt, copyGanttAsPng } from '../utils/vegaGanttTemplate';
 import hljs from 'highlight.js';
@@ -411,6 +417,198 @@ export class MermaidBlockWidget extends WidgetType {
         })
         .catch((err) => {
           svgWrapper.innerHTML = `<div class="text-xs text-rose-500 font-mono p-2">Mermaid render error: ${err.message || 'Syntax error'}</div>`;
+        });
+    }
+
+    return container;
+  }
+}
+
+export class TikzBlockWidget extends WidgetType {
+  constructor(
+    public source: string,
+    public rawInfo: string,
+    public themeMode: TikzThemeMode,
+    public from: number,
+    public to: number,
+    public isDark: boolean = false
+  ) {
+    super();
+  }
+
+  eq(other: TikzBlockWidget): boolean {
+    return (
+      this.source === other.source &&
+      this.themeMode === other.themeMode &&
+      this.isDark === other.isDark
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const container = document.createElement('div');
+    container.className = 'tikz-block-node py-2 my-0 select-none';
+
+    const card = document.createElement('div');
+    card.className =
+      'rounded-xl border border-cme-border-base bg-cme-bg-surface overflow-hidden shadow-sm';
+
+    let zoom = 1;
+
+    const header = document.createElement('div');
+    header.className =
+      'flex items-center justify-between px-3.5 py-1.5 border-b border-cme-border-base bg-cme-bg-subtle text-xs';
+    header.innerHTML = `
+      <div class="flex items-center gap-2">
+        <span class="font-semibold text-[11px] text-cme-text-muted">TikZ Diagram</span>
+        ${this.themeMode === 'paper' ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-cme-bg-surface border border-cme-border-base text-cme-text-muted">paper</span>' : ''}
+      </div>
+      <div class="flex items-center gap-1">
+        <button type="button" title="Zoom In" class="zoom-in-btn px-1.5 py-0.5 rounded text-[11px] border border-cme-border-base bg-cme-bg-surface hover:bg-cme-bg-hover">+</button>
+        <button type="button" title="Reset Zoom" class="zoom-reset-btn px-1.5 py-0.5 rounded text-[11px] border border-cme-border-base bg-cme-bg-surface hover:bg-cme-bg-hover">Reset</button>
+        <span class="zoom-text px-1 text-[11px] font-mono text-cme-text-muted">100%</span>
+        <button type="button" class="edit-source-btn px-2 py-0.5 rounded text-[11px] font-medium border border-cme-border-base bg-cme-bg-surface text-cme-text-muted hover:text-cme-text-base">Edit Source</button>
+      </div>
+    `;
+    card.appendChild(header);
+
+    const svgWrapper = document.createElement('div');
+    svgWrapper.className =
+      'tikz-svg-container p-4 flex items-center justify-center overflow-x-auto min-h-[100px] cursor-pointer' +
+      (this.themeMode === 'paper' ? ' bg-white' : '');
+    card.appendChild(svgWrapper);
+
+    const drawer = document.createElement('div');
+    drawer.className =
+      'source-drawer hidden p-3 border-t border-cme-border-base bg-cme-bg-subtle space-y-2';
+    const textarea = document.createElement('textarea');
+    textarea.className =
+      'w-full px-3 py-2 text-xs font-mono rounded border border-cme-border-base bg-cme-bg-surface text-cme-text-base min-h-[100px] focus:outline-none focus:ring-1 focus:ring-cme-primary';
+    textarea.value = this.source;
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className =
+      'preview-btn px-3 py-1 rounded text-xs font-medium bg-cme-primary text-white hover:bg-cme-primary/90 transition-colors';
+    previewBtn.textContent = 'Render Preview';
+    drawer.appendChild(textarea);
+    drawer.appendChild(previewBtn);
+    card.appendChild(drawer);
+    container.appendChild(card);
+
+    const zoomText = header.querySelector('.zoom-text') as HTMLSpanElement;
+    const zoomInBtn = header.querySelector('.zoom-in-btn') as HTMLButtonElement;
+    const resetZoomBtn = header.querySelector('.zoom-reset-btn') as HTMLButtonElement;
+    const editSourceBtn = header.querySelector('.edit-source-btn') as HTMLButtonElement;
+
+    const updateZoom = (z: number) => {
+      zoom = z;
+      zoomText.textContent = `${Math.round(zoom * 100)}%`;
+      const img = svgWrapper.querySelector('img');
+      if (img) {
+        img.style.transform = `scale(${zoom})`;
+        img.style.transformOrigin = 'center center';
+      }
+    };
+
+    zoomInBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      updateZoom(zoom + 0.15);
+    });
+
+    resetZoomBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      updateZoom(1);
+    });
+
+    editSourceBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      drawer.classList.remove('hidden');
+      svgWrapper.classList.add('hidden');
+    });
+
+    previewBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const newSource = textarea.value.trim();
+      drawer.classList.add('hidden');
+      svgWrapper.classList.remove('hidden');
+      if (newSource !== this.source) {
+        const range = getCodeBlockRange(view, container, this.from, this.to);
+        const fenceInfo = this.rawInfo || 'tikz';
+        view.dispatch({
+          changes: { from: range.from, to: range.to, insert: `\`\`\`${fenceInfo}\n${newSource}\n\`\`\`` },
+        });
+      }
+    });
+
+    card.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement)?.tagName !== 'TEXTAREA') {
+        e.stopPropagation();
+      }
+    });
+
+    const activateSourceEditing = (e?: MouseEvent) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const range = getCodeBlockRange(view, container, this.from, this.to);
+      const doc = view.state.doc;
+      const firstLine = doc.lineAt(range.from);
+      const targetPos = Math.min(firstLine.to + 1, range.to);
+
+      view.dispatch({
+        selection: { anchor: targetPos },
+        effects: EditorView.scrollIntoView(targetPos, { y: 'nearest', yMargin: 60 }),
+      });
+      view.focus();
+    };
+
+    svgWrapper.addEventListener('click', (e) => {
+      activateSourceEditing(e);
+    });
+
+    const mountImage = (url: string) => {
+      svgWrapper.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = 'TikZ diagram';
+      img.className =
+        'max-w-full h-auto block select-none' +
+        (this.themeMode === 'invert' ? ' dark:invert dark:hue-rotate-180' : '');
+      img.draggable = false;
+      if (zoom !== 1) {
+        img.style.transform = `scale(${zoom})`;
+        img.style.transformOrigin = 'center center';
+      }
+      svgWrapper.appendChild(img);
+    };
+
+    const cached = getCachedTikzResult(this.source);
+    if (cached) {
+      mountImage(cached.url);
+    } else {
+      svgWrapper.innerHTML =
+        '<div class="text-xs text-cme-text-muted font-mono animate-pulse">Compiling TikZ diagram...</div>';
+      renderTikzDiagram(this.source)
+        .then((res) => {
+          mountImage(res.url);
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'TikZ render error';
+          const details = err instanceof TikzRenderError && err.details ? err.details : '';
+          svgWrapper.innerHTML = '';
+          const errBox = document.createElement('div');
+          errBox.className = 'w-full text-xs text-rose-500 font-mono p-2 space-y-1';
+          const title = document.createElement('div');
+          title.className = 'font-semibold';
+          title.textContent = `TikZ render error: ${msg}`;
+          errBox.appendChild(title);
+          if (details && details !== msg) {
+            const pre = document.createElement('pre');
+            pre.className = 'text-[11px] whitespace-pre-wrap opacity-85 bg-rose-500/5 p-2 rounded border border-rose-500/20 overflow-x-auto';
+            pre.textContent = details;
+            errBox.appendChild(pre);
+          }
+          svgWrapper.appendChild(errBox);
         });
     }
 

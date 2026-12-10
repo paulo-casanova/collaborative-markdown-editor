@@ -105,12 +105,47 @@ export function parseMarkdownToHtml(markdown: string): string {
   let codeLines: string[] = [];
   let inList: 'ul' | 'ol' | 'taskList' | null = null;
   let inBlockquote = false;
+  let activeListIndents: number[] = [0];
+  const olCounters = new Map<number, number>();
 
-  function closeList() {
+  function getListLevel(indentStr: string): number {
+    const spaces = indentStr.replace(/\t/g, '  ').length;
+    if (spaces === 0) {
+      activeListIndents = [0];
+      for (const k of Array.from(olCounters.keys())) {
+        if (k > 0) olCounters.delete(k);
+      }
+      return 0;
+    }
+    if (spaces > activeListIndents[activeListIndents.length - 1]) {
+      activeListIndents.push(spaces);
+      return activeListIndents.length - 1;
+    }
+    while (
+      activeListIndents.length > 1 &&
+      activeListIndents[activeListIndents.length - 1] > spaces
+    ) {
+      activeListIndents.pop();
+    }
+    if (spaces > activeListIndents[activeListIndents.length - 1]) {
+      activeListIndents.push(spaces);
+    }
+    const level = activeListIndents.length - 1;
+    for (const k of Array.from(olCounters.keys())) {
+      if (k > level) olCounters.delete(k);
+    }
+    return level;
+  }
+
+  function closeList(resetHierarchy = true) {
     if (inList === 'ul') output.push('</ul>');
     else if (inList === 'ol') output.push('</ol>');
     else if (inList === 'taskList') output.push('</ul>');
     inList = null;
+    if (resetHierarchy) {
+      activeListIndents = [0];
+      olCounters.clear();
+    }
   }
 
   function closeBlockquote() {
@@ -153,6 +188,8 @@ export function parseMarkdownToHtml(markdown: string): string {
         const code = codeLines.join('\n');
         if (codeLang === 'mermaid') {
           output.push(`<div class="mermaid" data-source="${code.replace(/"/g, '&quot;')}"></div>`);
+        } else if (codeLang.toLowerCase() === 'tikz' || codeLang.toLowerCase().startsWith('tikz ')) {
+          output.push(`<div class="tikz" data-source="${code.replace(/"/g, '&quot;')}"></div>`);
         } else if (codeLang === 'gantt' || codeLang === 'hierarchical-gantt') {
           output.push(`<div class="gantt" data-source="${code.replace(/"/g, '&quot;')}"></div>`);
         } else {
@@ -245,26 +282,150 @@ export function parseMarkdownToHtml(markdown: string): string {
       }
       i--;
 
+      const renderQuoteBodyHtml = (bodyLines: string[]): string => {
+        const innerOut: string[] = [];
+        let currentPara: string[] = [];
+        let qInList: 'ul' | 'ol' | 'taskList' | null = null;
+        let qActiveIndents: number[] = [0];
+        const qOlCounters = new Map<number, number>();
+
+        const getQuoteListLevel = (indentStr: string): number => {
+          const spaces = indentStr.replace(/\t/g, '  ').length;
+          if (spaces === 0) {
+            qActiveIndents = [0];
+            for (const k of Array.from(qOlCounters.keys())) {
+              if (k > 0) qOlCounters.delete(k);
+            }
+            return 0;
+          }
+          if (spaces > qActiveIndents[qActiveIndents.length - 1]) {
+            qActiveIndents.push(spaces);
+            return qActiveIndents.length - 1;
+          }
+          while (
+            qActiveIndents.length > 1 &&
+            qActiveIndents[qActiveIndents.length - 1] > spaces
+          ) {
+            qActiveIndents.pop();
+          }
+          if (spaces > qActiveIndents[qActiveIndents.length - 1]) {
+            qActiveIndents.push(spaces);
+          }
+          const level = qActiveIndents.length - 1;
+          for (const k of Array.from(qOlCounters.keys())) {
+            if (k > level) qOlCounters.delete(k);
+          }
+          return level;
+        };
+
+        const closeQuoteList = (resetHierarchy = true) => {
+          if (qInList === 'ul') innerOut.push('</ul>');
+          else if (qInList === 'ol') innerOut.push('</ol>');
+          else if (qInList === 'taskList') innerOut.push('</ul>');
+          qInList = null;
+          if (resetHierarchy) {
+            qActiveIndents = [0];
+            qOlCounters.clear();
+          }
+        };
+
+        const flushPara = () => {
+          if (currentPara.length === 0) return;
+          closeQuoteList();
+          innerOut.push(`<p>${inlineFormat(currentPara.join(' '))}</p>`);
+          currentPara = [];
+        };
+
+        for (const qLine of bodyLines) {
+          if (qLine.trim() === '') {
+            flushPara();
+            closeQuoteList();
+            continue;
+          }
+
+          const qTaskMatch = qLine.match(/^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.+)$/);
+          if (qTaskMatch) {
+            flushPara();
+            if (qInList !== 'taskList') {
+              closeQuoteList(false);
+              innerOut.push('<ul data-type="taskList">');
+              qInList = 'taskList';
+            }
+            const indentLevel = getQuoteListLevel(qTaskMatch[1]);
+            qOlCounters.delete(indentLevel);
+            const checked = qTaskMatch[2].toLowerCase() === 'x';
+            const indentStyle = indentLevel > 0 ? ` style="margin-left: ${indentLevel * 1.5}rem;"` : '';
+            innerOut.push(
+              `<li data-type="taskItem" data-checked="${checked}"${indentStyle}><p>${inlineFormat(qTaskMatch[3])}</p></li>`
+            );
+            continue;
+          }
+
+          const qBulletMatch = qLine.match(/^(\s*)([-*+])\s+(.+)$/);
+          if (qBulletMatch) {
+            flushPara();
+            if (qInList !== 'ul') {
+              closeQuoteList(false);
+              innerOut.push('<ul>');
+              qInList = 'ul';
+            }
+            const indentLevel = getQuoteListLevel(qBulletMatch[1]);
+            qOlCounters.delete(indentLevel);
+            const styleType = indentLevel % 3 === 1 ? 'circle' : indentLevel % 3 === 2 ? 'square' : 'disc';
+            const indentStyle =
+              indentLevel > 0 ? ` style="margin-left: ${indentLevel * 1.5}rem; list-style-type: ${styleType};"` : '';
+            innerOut.push(`<li${indentStyle}><p>${inlineFormat(qBulletMatch[3])}</p></li>`);
+            continue;
+          }
+
+          const qNumMatch = qLine.match(/^(\s*)(\d+)[.)]\s+(.+)$/);
+          if (qNumMatch) {
+            flushPara();
+            if (qInList !== 'ol') {
+              closeQuoteList(false);
+              innerOut.push('<ol>');
+              qInList = 'ol';
+            }
+            const indentLevel = getQuoteListLevel(qNumMatch[1]);
+            const parsedNum = parseInt(qNumMatch[2], 10);
+            const prevCount = qOlCounters.get(indentLevel) || 0;
+            let effectiveNum: number;
+            if (prevCount === 0) {
+              effectiveNum = isNaN(parsedNum) ? 1 : parsedNum;
+            } else if (!isNaN(parsedNum) && parsedNum > 1 && parsedNum !== prevCount) {
+              effectiveNum = parsedNum;
+            } else {
+              effectiveNum = prevCount + 1;
+            }
+            qOlCounters.set(indentLevel, effectiveNum);
+
+            const styleType =
+              indentLevel % 3 === 1 ? 'lower-alpha' : indentLevel % 3 === 2 ? 'lower-roman' : 'decimal';
+            const styles: string[] = [];
+            if (indentLevel > 0) {
+              styles.push(`margin-left: ${indentLevel * 1.5}rem`);
+            }
+            styles.push(`list-style-type: ${styleType}`);
+            styles.push(`counter-set: list-item ${effectiveNum}`);
+            innerOut.push(
+              `<li value="${effectiveNum}" style="${styles.join('; ')};"><p>${inlineFormat(qNumMatch[3])}</p></li>`
+            );
+            continue;
+          }
+
+          closeQuoteList();
+          currentPara.push(qLine);
+        }
+
+        flushPara();
+        closeQuoteList();
+        return innerOut.join('');
+      };
+
       // Check if this blockquote is a GFM Alert / Obsidian Callout (e.g. > [!NOTE])
       const calloutMeta = quoteLines.length > 0 ? parseCalloutHeader(quoteLines[0]) : null;
       if (calloutMeta) {
-        const rawContentLines = quoteLines.slice(1);
-        const paragraphs: string[] = [];
-        let currentPara: string[] = [];
-        for (const qLine of rawContentLines) {
-          if (qLine.trim() === '') {
-            if (currentPara.length > 0) {
-              paragraphs.push(currentPara.join(' '));
-              currentPara = [];
-            }
-          } else {
-            currentPara.push(qLine);
-          }
-        }
-        if (currentPara.length > 0) {
-          paragraphs.push(currentPara.join(' '));
-        }
-
+        const innerHtml = renderQuoteBodyHtml(quoteLines.slice(1));
         const iconSvg = getCalloutSvgIcon(calloutMeta.type);
         output.push(
           `<div class="cme-callout cme-callout-${calloutMeta.type}" data-callout="${calloutMeta.type}">` +
@@ -272,35 +433,18 @@ export function parseMarkdownToHtml(markdown: string): string {
               `<span class="cme-callout-icon">${iconSvg}</span>` +
               `<span class="cme-callout-title-text">${inlineFormat(calloutMeta.title)}</span>` +
             `</div>` +
-            (paragraphs.length > 0
-              ? `<div class="cme-callout-content">${paragraphs.map(p => `<p>${inlineFormat(p)}</p>`).join('')}</div>`
+            (innerHtml.length > 0
+              ? `<div class="cme-callout-content">${innerHtml}</div>`
               : '') +
           `</div>`
         );
         continue;
       }
 
-      const paragraphs: string[] = [];
-      let currentPara: string[] = [];
-      for (const qLine of quoteLines) {
-        if (qLine.trim() === '') {
-          if (currentPara.length > 0) {
-            paragraphs.push(currentPara.join(' '));
-            currentPara = [];
-          }
-        } else {
-          currentPara.push(qLine);
-        }
-      }
-      if (currentPara.length > 0) {
-        paragraphs.push(currentPara.join(' '));
-      }
-
+      const quoteInnerHtml = renderQuoteBodyHtml(quoteLines);
       output.push('<blockquote>');
-      if (paragraphs.length > 0) {
-        for (const para of paragraphs) {
-          output.push(`<p>${inlineFormat(para)}</p>`);
-        }
+      if (quoteInnerHtml.length > 0) {
+        output.push(quoteInnerHtml);
       } else {
         output.push('<p></p>');
       }
@@ -376,11 +520,12 @@ export function parseMarkdownToHtml(markdown: string): string {
     const taskMatch = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.+)$/);
     if (taskMatch) {
       if (inList !== 'taskList') {
-        closeList();
+        closeList(false);
         output.push('<ul data-type="taskList">');
         inList = 'taskList';
       }
-      const indentLevel = Math.max(0, Math.floor(taskMatch[1].replace(/\t/g, '  ').length / 2));
+      const indentLevel = getListLevel(taskMatch[1]);
+      olCounters.delete(indentLevel);
       const checked = taskMatch[2].toLowerCase() === 'x';
       const indentStyle = indentLevel > 0 ? ` style="margin-left: ${indentLevel * 1.5}rem;"` : '';
       output.push(
@@ -393,11 +538,12 @@ export function parseMarkdownToHtml(markdown: string): string {
     const bulletMatch = line.match(/^(\s*)([-*+])\s+(.+)$/);
     if (bulletMatch) {
       if (inList !== 'ul') {
-        closeList();
+        closeList(false);
         output.push('<ul>');
         inList = 'ul';
       }
-      const indentLevel = Math.max(0, Math.floor(bulletMatch[1].replace(/\t/g, '  ').length / 2));
+      const indentLevel = getListLevel(bulletMatch[1]);
+      olCounters.delete(indentLevel);
       const styleType = indentLevel % 3 === 1 ? 'circle' : indentLevel % 3 === 2 ? 'square' : 'disc';
       const indentStyle = indentLevel > 0 ? ` style="margin-left: ${indentLevel * 1.5}rem; list-style-type: ${styleType};"` : '';
       output.push(`<li${indentStyle}><p>${inlineFormat(bulletMatch[3])}</p></li>`);
@@ -405,17 +551,34 @@ export function parseMarkdownToHtml(markdown: string): string {
     }
 
     // Numbered List item: 1. or 1) with optional indentation
-    const numMatch = line.match(/^(\s*)\d+[.)]\s+(.+)$/);
+    const numMatch = line.match(/^(\s*)(\d+)[.)]\s+(.+)$/);
     if (numMatch) {
       if (inList !== 'ol') {
-        closeList();
+        closeList(false);
         output.push('<ol>');
         inList = 'ol';
       }
-      const indentLevel = Math.max(0, Math.floor(numMatch[1].replace(/\t/g, '  ').length / 2));
+      const indentLevel = getListLevel(numMatch[1]);
+      const parsedNum = parseInt(numMatch[2], 10);
+      const prevCount = olCounters.get(indentLevel) || 0;
+      let effectiveNum: number;
+      if (prevCount === 0) {
+        effectiveNum = isNaN(parsedNum) ? 1 : parsedNum;
+      } else if (!isNaN(parsedNum) && parsedNum > 1 && parsedNum !== prevCount) {
+        effectiveNum = parsedNum;
+      } else {
+        effectiveNum = prevCount + 1;
+      }
+      olCounters.set(indentLevel, effectiveNum);
+
       const styleType = indentLevel % 3 === 1 ? 'lower-alpha' : indentLevel % 3 === 2 ? 'lower-roman' : 'decimal';
-      const indentStyle = indentLevel > 0 ? ` style="margin-left: ${indentLevel * 1.5}rem; list-style-type: ${styleType};"` : '';
-      output.push(`<li${indentStyle}><p>${inlineFormat(numMatch[2])}</p></li>`);
+      const styles: string[] = [];
+      if (indentLevel > 0) {
+        styles.push(`margin-left: ${indentLevel * 1.5}rem`);
+      }
+      styles.push(`list-style-type: ${styleType}`);
+      styles.push(`counter-set: list-item ${effectiveNum}`);
+      output.push(`<li value="${effectiveNum}" style="${styles.join('; ')};"><p>${inlineFormat(numMatch[3])}</p></li>`);
       continue;
     }
 

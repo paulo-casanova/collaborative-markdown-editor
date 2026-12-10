@@ -24,4 +24,12 @@ export interface HealthResponse {
     total_snapshots?: number;
     total_evictions?: number;
   };
+  tikz?: {
+    enabled: boolean;
+    status: string;
+    renderer_url?: string;
+    cache_entries?: number;
+    cache_bytes?: number;
+    error?: string;
+  };
 }

@@ -42,7 +42,8 @@ void PersistenceWorker::stop() {
 void PersistenceWorker::track_flush_failure(const std::string& doc_id) {
     if (doc_id.empty()) return;
     std::lock_guard lock(failed_mutex_);
-    failed_flush_rooms_.insert(doc_id);
+    // Preserve the first failure timestamp across retries so grace-window escalation is accurate.
+    failed_flush_rooms_.try_emplace(doc_id, std::chrono::steady_clock::now());
 }
 
 void PersistenceWorker::track_flush_success(const std::string& doc_id) {
@@ -51,9 +52,34 @@ void PersistenceWorker::track_flush_success(const std::string& doc_id) {
     failed_flush_rooms_.erase(doc_id);
 }
 
+void PersistenceWorker::clear_flush_failure(const std::string& doc_id) {
+    track_flush_success(doc_id);
+}
+
 std::vector<std::string> PersistenceWorker::failed_flush_rooms() const {
     std::lock_guard lock(failed_mutex_);
-    return {failed_flush_rooms_.begin(), failed_flush_rooms_.end()};
+    std::vector<std::string> result;
+    result.reserve(failed_flush_rooms_.size());
+    for (const auto& [doc_id, _] : failed_flush_rooms_) {
+        result.push_back(doc_id);
+    }
+    return result;
+}
+
+std::optional<std::chrono::milliseconds> PersistenceWorker::oldest_failed_flush_age() const {
+    std::lock_guard lock(failed_mutex_);
+    if (failed_flush_rooms_.empty()) {
+        return std::nullopt;
+    }
+    auto now = std::chrono::steady_clock::now();
+    auto oldest = failed_flush_rooms_.begin()->second;
+    for (const auto& [_, first_failed_at] : failed_flush_rooms_) {
+        if (first_failed_at < oldest) {
+            oldest = first_failed_at;
+        }
+    }
+    auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - oldest);
+    return age.count() < 0 ? std::chrono::milliseconds(0) : age;
 }
 
 Result<void> PersistenceWorker::flush_room(DocumentRoom& room) {
@@ -80,6 +106,7 @@ Result<void> PersistenceWorker::flush_room(DocumentRoom& room) {
                         std::cout << "[WARN] [ROOM] PersistenceWorker refusing to flush deleted document "
                                   << room.document_id() << " (fs_path: '" << fs_path << "'). Evicting room.\n";
                         room.mark_clean();
+                        track_flush_success(room.document_id());
                         if (room_manager_) {
                             room_manager_->remove_room(room.document_id());
                         }

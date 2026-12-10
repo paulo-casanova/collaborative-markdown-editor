@@ -15,8 +15,9 @@ The health check endpoint provides real-time operational status, database connec
 
 | HTTP Status | Description | Condition |
 | :--- | :--- | :--- |
-| `200 OK` | System Healthy | Both PostgreSQL and POSIX storage are operational and responding. |
-| `503 Service Unavailable` | System Degraded | PostgreSQL connection failed or storage is unwritable / disk full. |
+| `200 OK` (`"status": "healthy"`) | System Healthy | PostgreSQL is connected, storage is writable, and no collaborative rooms have failed to flush. |
+| `200 OK` (`"status": "degraded"`) | Transiently Degraded | Database and storage health checks pass, but one or more rooms have failed to flush within `storage.flush_failure_grace_seconds` (default `600`s). Keeping HTTP `200` prevents orchestrator liveness probes from killing the process and discarding unflushed in-memory edits while `PersistenceWorker` retries. |
+| `503 Service Unavailable` (`"status": "unhealthy"`) | System Unhealthy | PostgreSQL is unavailable/disconnected, storage is unconfigured or failing health checks, or failed room flushes have persisted for at least `storage.flush_failure_grace_seconds`. |
 
 ---
 
@@ -33,7 +34,18 @@ The health check endpoint provides real-time operational status, database connec
   },
   "storage": {
     "status": "writable",
+    "backend": "posix",
     "free_bytes": 107374182400
+  },
+  "persistence": {
+    "status": "running",
+    "total_flushes": 42,
+    "total_snapshots": 10,
+    "total_evictions": 5,
+    "dirty_rooms_failed_flush": [],
+    "oldest_failed_flush_seconds": 0,
+    "flush_failure_grace_seconds": 600,
+    "flush_failure_grace_exceeded": false
   },
   "active_collab_rooms": 0
 }
@@ -41,15 +53,20 @@ The health check endpoint provides real-time operational status, database connec
 
 ### Field Definitions
 
-* `status` (`string`): Overall system operational status: `"healthy"` or `"degraded"`.
+* `status` (`string`): Overall system operational status: `"healthy"`, `"degraded"`, or `"unhealthy"`.
 * `version` (`string`): Application semantic version string.
 * `uptime_seconds` (`integer`): Number of seconds elapsed since server startup.
 * `database` (`object`):
-  * `status` (`string`): `"connected"`, `"disconnected"`, or `"unavailable"`.
+  * `status` (`string`): `"connected"`, `"disconnected"`, `"unavailable"`, or `"error"`.
   * `latency_ms` (`number`): Round-trip execution latency of a lightweight `SELECT 1;` query.
 * `storage` (`object`):
-  * `status` (`string`): `"writable"` or `"error"`.
+  * `status` (`string`): `"writable"`, `"degraded"`, `"error"`, or `"unconfigured"`.
   * `free_bytes` (`integer`): Available disk space on the storage filesystem mount.
+* `persistence` (`object`):
+  * `dirty_rooms_failed_flush` (`string[]`): Document IDs of rooms whose most recent flush failed and are pending retry.
+  * `oldest_failed_flush_seconds` (`integer`): Seconds elapsed since the oldest currently-failing room first failed to flush (`0` when none).
+  * `flush_failure_grace_seconds` (`integer`): Configured grace window (`storage.flush_failure_grace_seconds`) before persistent flush failures escalate `/api/v1/health` from `200` (`"degraded"`) to `503` (`"unhealthy"`).
+  * `flush_failure_grace_exceeded` (`boolean`): `true` once `oldest_failed_flush_seconds` reaches or exceeds `flush_failure_grace_seconds`.
 * `active_collab_rooms` (`integer`): Number of active collaborative document rooms currently loaded in memory.
 
 ---

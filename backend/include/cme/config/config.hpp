@@ -37,6 +37,7 @@ struct StorageConfig {
     std::string root_path{"/var/lib/cme/storage"};
     int trash_retention_days{30};
     int snapshot_interval_seconds{300};
+    int flush_failure_grace_seconds{600}; // Seconds failed room flushes stay 200 degraded before escalating to 503 unhealthy (0 = immediate 503)
     std::vector<StorageMountConfig> mounts{}; // Additional explicit host filesystem directory mounts
 
     // S3 / Object Storage configuration
@@ -130,6 +131,16 @@ struct SnippetsConfig {
     std::unordered_map<std::string, SnippetEndpointConfig> endpoints{};
 };
 
+struct TikzConfig {
+    bool enabled{false};
+    std::string renderer_url{"http://127.0.0.1:8090"};
+    int timeout_seconds{15};
+    size_t max_cache_mb{512};
+    size_t max_source_bytes{65536};
+    size_t max_concurrent_renders{2};
+    int error_cache_ttl_seconds{60};
+};
+
 /**
  * @struct AppConfig
  * @brief Master runtime configuration container.
@@ -147,6 +158,7 @@ struct AppConfig {
     BackupConfig backup;
     LoggingConfig logging;
     SnippetsConfig snippets;
+    TikzConfig tikz;
 
     /**
      * @brief Loads and merges configuration following the precedence waterfall:

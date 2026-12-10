@@ -28,6 +28,9 @@ void apply_env_overrides(AppConfig& cfg) {
     }
     if (const char* v = std::getenv("CME_STORAGE_BACKEND")) cfg.storage.backend = v;
     if (const char* v = std::getenv("CME_STORAGE_ROOT_PATH")) cfg.storage.root_path = v;
+    if (const char* v = std::getenv("CME_STORAGE_FLUSH_FAILURE_GRACE_SECONDS")) {
+        cfg.storage.flush_failure_grace_seconds = std::max(0, std::stoi(v));
+    }
     if (const char* v = std::getenv("CME_STORAGE_MOUNTS")) {
         cfg.storage.mounts.clear();
         std::string list_str(v);
@@ -122,6 +125,27 @@ void apply_env_overrides(AppConfig& cfg) {
             }
         }
     }
+    if (const char* v = std::getenv("CME_TIKZ_ENABLED")) {
+        cfg.tikz.enabled = (std::string(v) == "true" || std::string(v) == "1");
+    }
+    if (const char* v = std::getenv("CME_TIKZ_RENDERER_URL")) {
+        cfg.tikz.renderer_url = v;
+    }
+    if (const char* v = std::getenv("CME_TIKZ_TIMEOUT_SECONDS")) {
+        cfg.tikz.timeout_seconds = std::max(1, std::stoi(v));
+    }
+    if (const char* v = std::getenv("CME_TIKZ_MAX_CACHE_MB")) {
+        cfg.tikz.max_cache_mb = std::stoul(v);
+    }
+    if (const char* v = std::getenv("CME_TIKZ_MAX_SOURCE_BYTES")) {
+        cfg.tikz.max_source_bytes = std::stoul(v);
+    }
+    if (const char* v = std::getenv("CME_TIKZ_MAX_CONCURRENT_RENDERS")) {
+        cfg.tikz.max_concurrent_renders = std::max<size_t>(1, std::stoul(v));
+    }
+    if (const char* v = std::getenv("CME_TIKZ_ERROR_CACHE_TTL_SECONDS")) {
+        cfg.tikz.error_cache_ttl_seconds = std::max(0, std::stoi(v));
+    }
 }
 
 void parse_yaml_node(const YAML::Node& root, AppConfig& cfg) {
@@ -186,6 +210,7 @@ void parse_yaml_node(const YAML::Node& root, AppConfig& cfg) {
         }
         if (st["trash_retention_days"]) cfg.storage.trash_retention_days = st["trash_retention_days"].as<int>();
         if (st["snapshot_interval_seconds"]) cfg.storage.snapshot_interval_seconds = st["snapshot_interval_seconds"].as<int>();
+        if (st["flush_failure_grace_seconds"]) cfg.storage.flush_failure_grace_seconds = std::max(0, st["flush_failure_grace_seconds"].as<int>());
         if (st["s3_bucket"]) cfg.storage.s3_bucket = st["s3_bucket"].as<std::string>();
         if (st["s3_region"]) cfg.storage.s3_region = st["s3_region"].as<std::string>();
         if (st["s3_endpoint"]) cfg.storage.s3_endpoint = st["s3_endpoint"].as<std::string>();
@@ -288,6 +313,17 @@ void parse_yaml_node(const YAML::Node& root, AppConfig& cfg) {
                 cfg.snippets.endpoints[ep_name] = ep;
             }
         }
+    }
+
+    if (root["tikz"]) {
+        auto tz = root["tikz"];
+        if (tz["enabled"]) cfg.tikz.enabled = tz["enabled"].as<bool>();
+        if (tz["renderer_url"]) cfg.tikz.renderer_url = tz["renderer_url"].as<std::string>();
+        if (tz["timeout_seconds"]) cfg.tikz.timeout_seconds = std::max(1, tz["timeout_seconds"].as<int>());
+        if (tz["max_cache_mb"]) cfg.tikz.max_cache_mb = tz["max_cache_mb"].as<size_t>();
+        if (tz["max_source_bytes"]) cfg.tikz.max_source_bytes = tz["max_source_bytes"].as<size_t>();
+        if (tz["max_concurrent_renders"]) cfg.tikz.max_concurrent_renders = std::max<size_t>(1, tz["max_concurrent_renders"].as<size_t>());
+        if (tz["error_cache_ttl_seconds"]) cfg.tikz.error_cache_ttl_seconds = std::max(0, tz["error_cache_ttl_seconds"].as<int>());
     }
 }
 
@@ -419,6 +455,8 @@ Result<AppConfig> AppConfig::load(int argc, char* argv[]) {
             cfg.storage.s3_bucket = argv[++i];
         } else if (arg == "--s3-endpoint" && i + 1 < argc) {
             cfg.storage.s3_endpoint = argv[++i];
+        } else if (arg == "--flush-failure-grace-seconds" && i + 1 < argc) {
+            cfg.storage.flush_failure_grace_seconds = std::max(0, std::stoi(argv[++i]));
         } else if (arg == "--db-url" && i + 1 < argc) {
             cfg.database.url = argv[++i];
         } else if (arg == "--authn" && i + 1 < argc) {
@@ -466,6 +504,11 @@ Result<AppConfig> AppConfig::load(int argc, char* argv[]) {
                 while (!item.empty() && std::isspace(static_cast<unsigned char>(item.back()))) item.pop_back();
                 if (!item.empty()) cfg.snippets.allowed_hosts.push_back(item);
             }
+        } else if (arg == "--tikz-enabled") {
+            cfg.tikz.enabled = true;
+        } else if (arg == "--tikz-renderer-url" && i + 1 < argc) {
+            cfg.tikz.renderer_url = argv[++i];
+            cfg.tikz.enabled = true;
         } else if (arg == "--snippet-endpoint" && i + 1 < argc) {
             std::string item(argv[++i]);
             auto eq = item.find('=');

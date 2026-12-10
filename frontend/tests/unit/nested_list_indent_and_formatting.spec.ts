@@ -19,6 +19,7 @@ import {
 } from '../../src/components/editor/codemirror/livePreviewWidgets';
 import { buildLivePreviewDecorations } from '../../src/components/editor/codemirror/livePreviewPlugin';
 import { renderMarkdown } from '../../src/pages/ReaderPage';
+import { parseMarkdownToHtml } from '../../src/utils/markdownToHtml';
 
 describe('Nested List Indentation, Outdentation, and Marker Formatting', () => {
   function createView(docText: string, selAnchor: number, selHead: number = selAnchor) {
@@ -302,6 +303,90 @@ describe('Nested List Indentation, Outdentation, and Marker Formatting', () => {
       // Because cursor is on line 2, line 2 should reveal raw '  1.' and NOT have ListMarkerWidget
       expect(widgets.length).toBe(0);
     });
+
+    it('resets level 1 sub-numbering under subsequent top-level items (1. a. b. c. 2. a. b.)', () => {
+      const md = [
+        '1. First parent',
+        '  1. Child A',
+        '  2. Child B',
+        '  3. Child C',
+        '2. Second parent',
+        '  1. Child D',
+        '  2. Child E',
+      ].join('\n');
+      const state = EditorState.create({
+        doc: md,
+        selection: { anchor: 0 },
+      });
+      const decos = buildLivePreviewDecorations(state, false, '', true);
+
+      const markers: string[] = [];
+      const iter = decos.iter();
+      while (iter.value) {
+        if (iter.value.spec?.widget instanceof ListMarkerWidget) {
+          markers.push(iter.value.spec.widget.marker);
+        }
+        iter.next();
+      }
+
+      expect(markers).toEqual(['a.', 'b.', 'c.', 'a.', 'b.']);
+    });
+
+    it('resets level 2 sub-numbering when returning to an indented level 1 parent', () => {
+      const md = [
+        '1. Top',
+        '  1. Sub A',
+        '    1. Deep 1',
+        '    2. Deep 2',
+        '    3. Deep 3',
+        '  2. Sub B',
+        '    1. Deep 4',
+        '    2. Deep 5',
+      ].join('\n');
+      const state = EditorState.create({
+        doc: md,
+        selection: { anchor: 0 },
+      });
+      const decos = buildLivePreviewDecorations(state, false, '', true);
+
+      const markers: string[] = [];
+      const iter = decos.iter();
+      while (iter.value) {
+        if (iter.value.spec?.widget instanceof ListMarkerWidget) {
+          markers.push(iter.value.spec.widget.marker);
+        }
+        iter.next();
+      }
+
+      expect(markers).toEqual(['a.', 'i.', 'ii.', 'iii.', 'b.', 'i.', 'ii.']);
+    });
+
+    it('resets nested ordered sub-numbering inside an unordered list', () => {
+      const md = [
+        '- Outer bullet',
+        '  1. Sub A',
+        '    1. Deep 1',
+        '    2. Deep 2',
+        '  2. Sub B',
+        '    1. Deep 3',
+      ].join('\n');
+      const state = EditorState.create({
+        doc: md,
+        selection: { anchor: 0 },
+      });
+      const decos = buildLivePreviewDecorations(state, false, '', true);
+
+      const markers: string[] = [];
+      const iter = decos.iter();
+      while (iter.value) {
+        if (iter.value.spec?.widget instanceof ListMarkerWidget) {
+          markers.push(iter.value.spec.widget.marker);
+        }
+        iter.next();
+      }
+
+      expect(markers).toEqual(['a.', 'i.', 'ii.', 'b.', 'i.']);
+    });
   });
 
   describe('ReaderPage Markdown Rendering of Nested Lists', () => {
@@ -363,6 +448,122 @@ describe('Nested List Indentation, Outdentation, and Marker Formatting', () => {
       // Level 3 (L4): disc (cycles back)
       expect(listItems[3].props['data-level']).toBe(3);
       expect(listItems[3].props.style.listStyleType).toBe('disc');
+    });
+
+    it('sets explicit CSS counterSet and resets nested ordered numbering under each parent in Reader mode', () => {
+      const md = [
+        '1. First',
+        '  1. Sub A',
+        '  2. Sub B',
+        '  3. Sub C',
+        '2. Second',
+        '  1. Sub D',
+        '  2. Sub E',
+        '    1. Deep i',
+        '    2. Deep ii',
+        '  3. Sub F',
+        '    1. Deep i again',
+      ].join('\n');
+      const elements = renderMarkdown(md) as any[];
+      const listItems = elements.filter((el) => el.type === 'li');
+
+      expect(listItems.map((el) => el.props.value)).toEqual([1, 1, 2, 3, 2, 1, 2, 1, 2, 3, 1]);
+      expect(listItems.map((el) => el.props.style.counterSet)).toEqual([
+        'list-item 1',
+        'list-item 1',
+        'list-item 2',
+        'list-item 3',
+        'list-item 2',
+        'list-item 1',
+        'list-item 2',
+        'list-item 1',
+        'list-item 2',
+        'list-item 3',
+        'list-item 1',
+      ]);
+      expect(listItems.map((el) => el.props.style.listStyleType)).toEqual([
+        'decimal',
+        'lower-alpha',
+        'lower-alpha',
+        'lower-alpha',
+        'decimal',
+        'lower-alpha',
+        'lower-alpha',
+        'lower-roman',
+        'lower-roman',
+        'lower-alpha',
+        'lower-roman',
+      ]);
+    });
+  });
+
+  describe('parseMarkdownToHtml Nested Ordered Lists', () => {
+    it('resets nested ordered list counters across levels instead of incrementing flatly', () => {
+      const md = [
+        '1. One',
+        '  1. Sub A',
+        '  2. Sub B',
+        '  3. Sub C',
+        '2. Two',
+        '  1. Sub D',
+        '  2. Sub E',
+        '    1. Deep i',
+        '    2. Deep ii',
+        '  3. Sub F',
+        '    1. Deep i again',
+      ].join('\n');
+
+      const html = parseMarkdownToHtml(md);
+      const liMatches = Array.from(
+        html.matchAll(/<li value="(\d+)" style="([^"]+)"><p>([^<]+)<\/p><\/li>/g)
+      );
+
+      expect(liMatches.length).toBe(11);
+      expect(liMatches.map((m) => Number(m[1]))).toEqual([1, 1, 2, 3, 2, 1, 2, 1, 2, 3, 1]);
+      expect(liMatches.map((m) => m[3])).toEqual([
+        'One',
+        'Sub A',
+        'Sub B',
+        'Sub C',
+        'Two',
+        'Sub D',
+        'Sub E',
+        'Deep i',
+        'Deep ii',
+        'Sub F',
+        'Deep i again',
+      ]);
+      expect(liMatches[0][2]).toContain('list-style-type: decimal');
+      expect(liMatches[0][2]).toContain('counter-set: list-item 1');
+      expect(liMatches[1][2]).toContain('list-style-type: lower-alpha');
+      expect(liMatches[1][2]).toContain('counter-set: list-item 1');
+      expect(liMatches[4][2]).toContain('list-style-type: decimal');
+      expect(liMatches[4][2]).toContain('counter-set: list-item 2');
+      expect(liMatches[5][2]).toContain('list-style-type: lower-alpha');
+      expect(liMatches[5][2]).toContain('counter-set: list-item 1');
+      expect(liMatches[7][2]).toContain('list-style-type: lower-roman');
+      expect(liMatches[7][2]).toContain('counter-set: list-item 1');
+      expect(liMatches[10][2]).toContain('list-style-type: lower-roman');
+      expect(liMatches[10][2]).toContain('counter-set: list-item 1');
+    });
+
+    it('resets nested ordered lists under sibling unordered list items', () => {
+      const md = [
+        '- Bullet 1',
+        '  1. Sub A',
+        '  2. Sub B',
+        '- Bullet 2',
+        '  1. Sub C',
+      ].join('\n');
+
+      const html = parseMarkdownToHtml(md);
+      const olLiMatches = Array.from(
+        html.matchAll(/<li value="(\d+)" style="([^"]+)"><p>([^<]+)<\/p><\/li>/g)
+      );
+
+      expect(olLiMatches.length).toBe(3);
+      expect(olLiMatches.map((m) => Number(m[1]))).toEqual([1, 2, 1]);
+      expect(olLiMatches.map((m) => m[3])).toEqual(['Sub A', 'Sub B', 'Sub C']);
     });
   });
 
@@ -486,6 +687,158 @@ describe('Nested List Indentation, Outdentation, and Marker Formatting', () => {
       }
 
       expect(bulletWidgets.length).toBe(0);
+    });
+  });
+
+  describe('Lists inside Blockquotes and Callouts (> [!WARNING], > [!NOTE], > ...)', () => {
+    it('renders ordered and nested sub-numbered lists inside a callout in Reader mode', () => {
+      const md = [
+        '> [!WARNING] Important Steps',
+        '> Verify the following:',
+        '> 1. First step',
+        '>   1. Sub-step A',
+        '>   2. Sub-step B',
+        '> 2. Second step',
+        '>   1. Sub-step C',
+      ].join('\n');
+
+      const elements = renderMarkdown(md) as any[];
+      expect(elements.length).toBe(1);
+      const callout = elements[0];
+      expect(callout.props['data-callout']).toBe('warning');
+
+      // Second child of callout div is .cme-callout-content
+      const contentDiv = callout.props.children[1];
+      const children = contentDiv.props.children as any[];
+      expect(children.length).toBe(6); // 1 intro <p> + 5 <li> items
+      expect(children[0].type).toBe('p');
+
+      const listItems = children.slice(1);
+      expect(listItems.every((el) => el.type === 'li')).toBe(true);
+      expect(listItems.map((el) => el.props['data-level'])).toEqual([0, 1, 1, 0, 1]);
+      expect(listItems.map((el) => el.props.value)).toEqual([1, 1, 2, 2, 1]);
+      expect(listItems.map((el) => el.props.style.listStyleType)).toEqual([
+        'decimal',
+        'lower-alpha',
+        'lower-alpha',
+        'decimal',
+        'lower-alpha',
+      ]);
+      expect(listItems.map((el) => el.props.style.counterSet)).toEqual([
+        'list-item 1',
+        'list-item 1',
+        'list-item 2',
+        'list-item 2',
+        'list-item 1',
+      ]);
+    });
+
+    it('renders ordered and unordered lists inside a regular blockquote in Reader mode', () => {
+      const md = [
+        '> 1. Quoted first',
+        '> 2. Quoted second',
+        '>   - Quoted bullet',
+      ].join('\n');
+
+      const elements = renderMarkdown(md) as any[];
+      expect(elements.length).toBe(1);
+      const bq = elements[0];
+      expect(bq.type).toBe('blockquote');
+      const items = bq.props.children as any[];
+      expect(items.length).toBe(3);
+      expect(items[0].type).toBe('li');
+      expect(items[0].props['data-list-type']).toBe('ordered');
+      expect(items[0].props.value).toBe(1);
+      expect(items[1].type).toBe('li');
+      expect(items[1].props.value).toBe(2);
+      expect(items[2].type).toBe('li');
+      expect(items[2].props['data-list-type']).toBe('unordered');
+      expect(items[2].props['data-level']).toBe(1);
+    });
+
+    it('renders ordered and nested sub-numbered lists inside callouts and blockquotes in parseMarkdownToHtml', () => {
+      const md = [
+        '> [!NOTE]',
+        '> Steps to follow:',
+        '> 1. First',
+        '>   1. Sub A',
+        '>   2. Sub B',
+        '> 2. Second',
+        '>   1. Sub C',
+      ].join('\n');
+
+      const html = parseMarkdownToHtml(md);
+      expect(html).toContain('<div class="cme-callout cme-callout-note" data-callout="note">');
+      expect(html).toContain('<p>Steps to follow:</p><ol>');
+
+      const liMatches = Array.from(
+        html.matchAll(/<li value="(\d+)" style="([^"]+)"><p>([^<]+)<\/p><\/li>/g)
+      );
+      expect(liMatches.length).toBe(5);
+      expect(liMatches.map((m) => Number(m[1]))).toEqual([1, 1, 2, 2, 1]);
+      expect(liMatches.map((m) => m[3])).toEqual(['First', 'Sub A', 'Sub B', 'Second', 'Sub C']);
+      expect(liMatches[1][2]).toContain('list-style-type: lower-alpha');
+      expect(liMatches[4][2]).toContain('list-style-type: lower-alpha');
+      expect(liMatches[4][2]).toContain('counter-set: list-item 1');
+    });
+
+    it('decorates nested ordered lists inside callouts in Live Preview without eating indentation', () => {
+      const md = [
+        '> [!WARNING]',
+        '> 1. First',
+        '>   1. Sub A',
+        '>   2. Sub B',
+        '> 2. Second',
+        '>   1. Sub C',
+        '',
+        'Cursor line',
+      ].join('\n');
+
+      const state = EditorState.create({
+        doc: md,
+        selection: { anchor: md.length },
+      });
+      const decos = buildLivePreviewDecorations(state, false, '', true);
+
+      const listMarkers: string[] = [];
+      const replacedRanges: Array<{ from: number; to: number; text: string }> = [];
+      const iter = decos.iter();
+      while (iter.value) {
+        if (iter.value.spec?.widget instanceof ListMarkerWidget) {
+          listMarkers.push(iter.value.spec.widget.marker);
+        } else if (!iter.value.spec?.widget && iter.value.spec?.class === undefined && iter.from < iter.to) {
+          replacedRanges.push({
+            from: iter.from,
+            to: iter.to,
+            text: md.slice(iter.from, iter.to),
+          });
+        }
+        iter.next();
+      }
+
+      // Sub-items get a., b., and reset to a. under 2.
+      expect(listMarkers).toEqual(['a.', 'b.', 'a.']);
+      // Quote marker replacements should only hide '> ' (2 chars), preserving '  ' list indentation
+      const subALineStart = md.indexOf('>   1. Sub A');
+      const subAQuoteReplace = replacedRanges.find((r) => r.from === subALineStart);
+      expect(subAQuoteReplace?.text).toBe('> ');
+    });
+
+    it('supports Enter continuation, Tab indent, Shift-Tab outdent, and auto-renumbering inside blockquotes', () => {
+      const initial = '> [!NOTE]\n> 1. First\n> 2. Second';
+      const ctx = createView(initial, initial.length);
+
+      // Press Enter at end of '> 2. Second'
+      expect(continueListCommand(ctx.view)).toBe(true);
+      expect(ctx.doc).toBe('> [!NOTE]\n> 1. First\n> 2. Second\n> 3. ');
+
+      // Indent '> 3. ' into a sub-item -> becomes '>   1. '
+      expect(indentListCommand(ctx.view)).toBe(true);
+      expect(ctx.doc).toBe('> [!NOTE]\n> 1. First\n> 2. Second\n>   1. ');
+
+      // Outdent '>   1. ' back -> becomes '> 3. '
+      expect(outdentListCommand(ctx.view)).toBe(true);
+      expect(ctx.doc).toBe('> [!NOTE]\n> 1. First\n> 2. Second\n> 3. ');
     });
   });
 });

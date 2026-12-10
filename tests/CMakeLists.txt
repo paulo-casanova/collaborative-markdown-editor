@@ -84,6 +84,17 @@ set_tests_properties(markdown_renderer_test PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
+# TikZ Renderer & Caching Service test
+add_executable(tikz_renderer_test
+    backend/tikz_renderer_test.cpp
+)
+target_link_libraries(tikz_renderer_test PRIVATE cme_core)
+target_compile_features(tikz_renderer_test PRIVATE cxx_std_23)
+add_test(NAME tikz_renderer_test COMMAND tikz_renderer_test)
+set_tests_properties(tikz_renderer_test PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
 # User & Team Administration Engine test (Step 2.5)
 add_executable(admin_management_test
     backend/admin_management_test.cpp

@@ -21,6 +21,7 @@
 #include "cme/collab/persistence_worker.hpp"
 #include "cme/review/review_service.hpp"
 #include "cme/snippet/snippet_fetcher.hpp"
+#include "cme/renderer/tikz_renderer.hpp"
 #include "cme/audit/audit_service.hpp"
 #include "cme/dialog/dialog_service.hpp"
 #include "cme/dialog/agent_manager.hpp"
@@ -283,6 +284,8 @@ private:
     std::shared_ptr<collab::PersistenceWorker> persistence_worker_;
     std::shared_ptr<review::ReviewService> review_service_;
     std::shared_ptr<snippet::SnippetFetcher> snippet_fetcher_;
+    std::shared_ptr<renderer::TikzRenderer> tikz_renderer_;
+    std::unique_ptr<ThreadPool> tikz_thread_pool_;
     std::shared_ptr<dialog::DialogService> dialog_service_;
     std::shared_ptr<dialog::AgentManager> agent_manager_;
     std::shared_ptr<db::InstanceLeaseManager> lease_manager_;

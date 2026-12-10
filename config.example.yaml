@@ -22,6 +22,7 @@ storage:
   root_path: "/var/lib/cme/storage"
   trash_retention_days: 30
   snapshot_interval_seconds: 300
+  flush_failure_grace_seconds: 600 # Keep /api/v1/health at 200 (status: "degraded") for transient flush failures before escalating to 503 ("unhealthy")
   # Optional explicit directory mounts mapping workspace virtual prefixes to host folders:
   # List format:
   # mounts:
@@ -98,3 +99,13 @@ snippets:
     example_git:
       url: "https://git.example.com/${PATH}?token=${TOKEN}"
       curl_args: "-H 'Accept: text/plain'"
+
+# TikZ / LaTeX Diagram Rendering (optional sidecar service)
+tikz:
+  enabled: false
+  renderer_url: "http://127.0.0.1:8090" # Same-pod K8s sidecar or docker-compose service URL
+  timeout_seconds: 15
+  max_cache_mb: 512                      # Local POSIX LRU cache under <storage.root_path>/cache/tikz/
+  max_source_bytes: 65536
+  max_concurrent_renders: 2
+  error_cache_ttl_seconds: 60

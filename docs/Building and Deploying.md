@@ -515,6 +515,9 @@ curl -s http://localhost:8080/api/v1/health | jq .
   },
   "persistence": {
     "dirty_rooms_failed_flush": [],
+    "flush_failure_grace_exceeded": false,
+    "flush_failure_grace_seconds": 600,
+    "oldest_failed_flush_seconds": 0,
     "status": "running",
     "total_evictions": 14,
     "total_flushes": 89,

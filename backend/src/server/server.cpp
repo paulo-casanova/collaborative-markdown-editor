@@ -71,7 +71,10 @@ std::string_view get_mime_type(const std::filesystem::path& path) {
 } // namespace
 
 Server::Server(config::AppConfig config)
-    : config_(std::move(config)) {}
+    : config_(std::move(config)) {
+    persistence_config_.flush_failure_grace_period =
+        std::chrono::seconds(std::max(0, config_.storage.flush_failure_grace_seconds));
+}
 
 Server::~Server() {
     stop();
@@ -110,7 +113,8 @@ nlohmann::json Server::get_health_status() {
     health["authn_provider"] = config_.authn.provider;
     health["active_collab_rooms"] = room_manager_ ? room_manager_->active_room_count() : 0;
 
-    bool overall_healthy = true;
+    bool critical_unhealthy = false;
+    bool degraded = false;
 
     // Database health & latency check
     nlohmann::json db_status;
@@ -128,15 +132,15 @@ nlohmann::json Server::get_health_status() {
             } catch (const std::exception& e) {
                 db_status["status"] = "error";
                 db_status["error"] = e.what();
-                overall_healthy = false;
+                critical_unhealthy = true;
             }
         } else {
             db_status["status"] = "unavailable";
-            overall_healthy = false;
+            critical_unhealthy = true;
         }
     } else {
         db_status["status"] = "disconnected";
-        overall_healthy = false;
+        critical_unhealthy = true;
     }
     health["database"] = db_status;
 
@@ -164,17 +168,19 @@ nlohmann::json Server::get_health_status() {
             if (!health_res->message.empty()) {
                 storage_status["message"] = health_res->message;
             }
-            if (health_res->status == "error") {
-                overall_healthy = false;
+            if (health_res->status == "error" || health_res->status == "unconfigured") {
+                critical_unhealthy = true;
+            } else if (health_res->status == "degraded") {
+                degraded = true;
             }
         } else {
             storage_status["status"] = "error";
             storage_status["error"] = to_string(health_res.error());
-            overall_healthy = false;
+            critical_unhealthy = true;
         }
     } else {
         storage_status["status"] = "unconfigured";
-        overall_healthy = false;
+        critical_unhealthy = true;
     }
     health["storage"] = storage_status;
 
@@ -186,9 +192,28 @@ nlohmann::json Server::get_health_status() {
         persistence_status["total_snapshots"] = persistence_worker_->total_snapshots();
         persistence_status["total_evictions"] = persistence_worker_->total_evictions();
         auto failed_rooms = persistence_worker_->failed_flush_rooms();
+        auto grace_period = persistence_worker_->config().flush_failure_grace_period;
+        if (grace_period.count() < 0) {
+            grace_period = std::chrono::milliseconds(0);
+        }
         persistence_status["dirty_rooms_failed_flush"] = failed_rooms;
+        persistence_status["flush_failure_grace_seconds"] =
+            std::chrono::duration_cast<std::chrono::seconds>(grace_period).count();
         if (!failed_rooms.empty()) {
-            overall_healthy = false;
+            auto oldest_age = persistence_worker_->oldest_failed_flush_age()
+                .value_or(std::chrono::milliseconds(0));
+            bool grace_exceeded = (oldest_age >= grace_period);
+            persistence_status["oldest_failed_flush_seconds"] =
+                std::chrono::duration_cast<std::chrono::seconds>(oldest_age).count();
+            persistence_status["flush_failure_grace_exceeded"] = grace_exceeded;
+            if (grace_exceeded) {
+                critical_unhealthy = true;
+            } else {
+                degraded = true;
+            }
+        } else {
+            persistence_status["oldest_failed_flush_seconds"] = 0;
+            persistence_status["flush_failure_grace_exceeded"] = false;
         }
     } else {
         persistence_status["status"] = "unconfigured";
@@ -196,7 +221,26 @@ nlohmann::json Server::get_health_status() {
     health["persistence"] = persistence_status;
     health["backup_barrier_active"] = is_backup_barrier_active();
 
-    health["status"] = overall_healthy ? "healthy" : "degraded";
+    if (tikz_renderer_) {
+        nlohmann::json tikz_status = tikz_renderer_->check_health();
+        if (tikz_status.value("enabled", false)) {
+            std::string ts = tikz_status.value("status", "unavailable");
+            if (ts != "ok") {
+                degraded = true;
+            }
+        }
+        health["tikz"] = tikz_status;
+    } else {
+        health["tikz"] = {{"enabled", false}, {"status", "disabled"}};
+    }
+
+    if (critical_unhealthy) {
+        health["status"] = "unhealthy";
+    } else if (degraded) {
+        health["status"] = "degraded";
+    } else {
+        health["status"] = "healthy";
+    }
 
     return health;
 }
@@ -423,8 +467,19 @@ Result<void> Server::start() {
     // 8. Initialize Review Engine Service (Step 3.4)
     review_service_ = std::make_shared<review::ReviewService>(db_pool_, document_service_);
 
-    // 8.5 Initialize Snippet Fetcher
+    // 8.5 Initialize Snippet Fetcher & TikZ Renderer
     snippet_fetcher_ = std::make_shared<snippet::SnippetFetcher>(config_.snippets);
+    {
+        std::filesystem::path tikz_cache_dir = std::filesystem::path(config_.storage.root_path) / "cache" / "tikz";
+        tikz_renderer_ = std::make_shared<renderer::TikzRenderer>(config_.tikz, tikz_cache_dir);
+        size_t tikz_threads = std::max<size_t>(2, config_.tikz.max_concurrent_renders + 2);
+        tikz_thread_pool_ = std::make_unique<ThreadPool>(tikz_threads);
+        if (config_.tikz.enabled) {
+            std::cout << "[INFO] TikZ renderer enabled (url=" << config_.tikz.renderer_url
+                      << ", cache=" << tikz_cache_dir.string()
+                      << ", max_cache_mb=" << config_.tikz.max_cache_mb << ")\n";
+        }
+    }
 
     // 8.6 Initialize Dialog & Agent Service
     dialog_service_ = std::make_shared<dialog::DialogService>(db_pool_);
@@ -480,7 +535,9 @@ Result<void> Server::start() {
     app.get("/api/v1/health", [this](auto *res, auto *req) {
         (void)req;
         nlohmann::json health = get_health_status();
-        std::string_view status = (health["status"] == "healthy") ? "200 OK" : "503 Service Unavailable";
+        std::string_view status = (health["status"] == "unhealthy")
+            ? "503 Service Unavailable"
+            : "200 OK";
         send_json(res, status, health);
     });
 
@@ -1067,6 +1124,9 @@ Result<void> Server::start() {
                         std::string doc_id = room->document_id();
                         room->mark_clean();
                         room_manager_->remove_room(doc_id);
+                        if (persistence_worker_) {
+                            persistence_worker_->clear_flush_failure(doc_id);
+                        }
                         close_document_sockets(doc_id);
                     }
                 }
@@ -1798,6 +1858,176 @@ Result<void> Server::start() {
         }, {}, req->getHeader("origin"));
     });
 
+    // =========================================================================
+    // TikZ Rendering & Content-Addressed SVG Cache Endpoints
+    // =========================================================================
+
+    // GET /api/v1/tikz/status
+    app.get("/api/v1/tikz/status", [this](auto *res, auto *req) {
+        std::string req_origin = std::string(req->getHeader("origin"));
+        send_json(res, "200 OK", {
+            {"enabled", tikz_renderer_ && tikz_renderer_->is_enabled()},
+            {"version", std::string(renderer::TikzRenderer::kRendererVersion)}
+        }, {}, req_origin);
+    });
+
+    // POST /api/v1/tikz/render
+    app.post("/api/v1/tikz/render", [this](auto *res, auto *req) {
+        std::string req_origin = std::string(req->getHeader("origin"));
+        std::string auth_hdr = std::string(req->getHeader("authorization"));
+        std::string cookie_hdr = std::string(req->getHeader("cookie"));
+        std::string del_header_name = config_.authn.delegated_header;
+        std::string del_email_name = config_.authn.delegated_email_header;
+        for (auto& c : del_header_name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (auto& c : del_email_name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        std::string remote_user_hdr = std::string(req->getHeader(del_header_name));
+        std::string remote_email_hdr = std::string(req->getHeader(del_email_name));
+        auto header_lookup = make_header_lookup(req);
+
+        auto body = std::make_shared<std::string>();
+        auto aborted = std::make_shared<std::atomic<bool>>(false);
+        auto payload_too_large = std::make_shared<bool>(false);
+        const size_t max_body = config_.tikz.max_source_bytes + 8192;
+
+        res->onAborted([aborted]() {
+            aborted->store(true, std::memory_order_release);
+        });
+
+        res->onData([this, res, body, aborted, payload_too_large, max_body,
+                     req_origin, auth_hdr, cookie_hdr, remote_user_hdr, remote_email_hdr, header_lookup](
+            std::string_view chunk, bool is_last
+        ) {
+            if (aborted->load(std::memory_order_acquire)) return;
+            if (body->size() + chunk.size() > max_body) {
+                *payload_too_large = true;
+            } else {
+                body->append(chunk.data(), chunk.size());
+            }
+            if (!is_last) return;
+
+            auto auth_res = authenticate_request(auth_hdr, cookie_hdr, remote_user_hdr, remote_email_hdr, header_lookup);
+            if (!auth_res.has_value() || !auth_res.value().has_value()) {
+                send_json(res, "401 Unauthorized", {{"error", "Unauthorized"}}, {}, req_origin);
+                return;
+            }
+
+            if (*payload_too_large) {
+                send_json(res, "413 Payload Too Large", {{"error", "TikZ request payload too large"}}, {}, req_origin);
+                return;
+            }
+
+            if (!tikz_renderer_ || !tikz_renderer_->is_enabled()) {
+                send_json(res, "503 Service Unavailable", {
+                    {"error", "TikZ rendering is disabled on this server"},
+                    {"details", "Enable tikz.enabled in config.yaml and run the tikz-renderer sidecar."}
+                }, {}, req_origin);
+                return;
+            }
+
+            std::string source;
+            try {
+                auto json_body = nlohmann::json::parse(*body);
+                if (!json_body.is_object() || !json_body.contains("source") || !json_body["source"].is_string()) {
+                    send_json(res, "400 Bad Request", {{"error", "Missing required string field 'source'"}}, {}, req_origin);
+                    return;
+                }
+                source = json_body["source"].get<std::string>();
+            } catch (const std::exception& e) {
+                send_json(res, "400 Bad Request", {{"error", std::string("Invalid JSON: ") + e.what()}}, {}, req_origin);
+                return;
+            }
+
+            auto* loop = static_cast<uWS::Loop*>(uws_loop_);
+            bool posted = tikz_thread_pool_ && tikz_thread_pool_->post(
+                [this, loop, res, aborted, source = std::move(source), req_origin]() mutable {
+                    if (aborted->load(std::memory_order_acquire)) return;
+
+                    auto render_res = tikz_renderer_->render(source);
+                    if (aborted->load(std::memory_order_acquire)) return;
+
+                    loop->defer([this, res, aborted, render_res = std::move(render_res), req_origin]() {
+                        if (aborted->load(std::memory_order_acquire)) return;
+
+                        if (render_res.ok) {
+                            send_json(res, "200 OK", {
+                                {"hash", render_res.hash},
+                                {"url", "/api/v1/tikz/" + render_res.hash + ".svg"},
+                                {"cached", render_res.cached}
+                            }, {}, req_origin);
+                            return;
+                        }
+
+                        std::string status_str = "500 Internal Server Error";
+                        if (render_res.http_status == 400) status_str = "400 Bad Request";
+                        else if (render_res.http_status == 413) status_str = "413 Payload Too Large";
+                        else if (render_res.http_status == 422) status_str = "422 Unprocessable Entity";
+                        else if (render_res.http_status == 502) status_str = "502 Bad Gateway";
+                        else if (render_res.http_status == 503) status_str = "503 Service Unavailable";
+                        else if (render_res.http_status == 504) status_str = "504 Gateway Timeout";
+
+                        send_json(res, status_str, {
+                            {"error", render_res.error},
+                            {"details", render_res.details},
+                            {"hash", render_res.hash}
+                        }, {}, req_origin);
+                    });
+                }
+            );
+
+            if (!posted) {
+                send_json(res, "503 Service Unavailable", {{"error", "TikZ render queue unavailable"}}, {}, req_origin);
+            }
+        });
+    });
+
+    // GET /api/v1/tikz/:hash (accepts <64-hex>.svg or <64-hex>)
+    app.get("/api/v1/tikz/:hash", [this](auto *res, auto *req) {
+        std::string req_origin = std::string(req->getHeader("origin"));
+        std::string auth_hdr = std::string(req->getHeader("authorization"));
+        std::string cookie_hdr = std::string(req->getHeader("cookie"));
+        std::string del_header_name = config_.authn.delegated_header;
+        std::string del_email_name = config_.authn.delegated_email_header;
+        for (auto& c : del_header_name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (auto& c : del_email_name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        std::string remote_user_hdr = std::string(req->getHeader(del_header_name));
+        std::string remote_email_hdr = std::string(req->getHeader(del_email_name));
+
+        auto auth_res = authenticate_request(auth_hdr, cookie_hdr, remote_user_hdr, remote_email_hdr, make_header_lookup(req));
+        if (!auth_res.has_value() || !auth_res.value().has_value()) {
+            send_json(res, "401 Unauthorized", {{"error", "Unauthorized"}}, {}, req_origin);
+            return;
+        }
+
+        std::string param = std::string(req->getParameter(0));
+        if (param.ends_with(".svg")) {
+            param.resize(param.size() - 4);
+        }
+
+        if (!renderer::TikzRenderer::is_valid_hash(param)) {
+            send_json(res, "400 Bad Request", {{"error", "Invalid TikZ cache hash"}}, {}, req_origin);
+            return;
+        }
+
+        if (!tikz_renderer_) {
+            send_json(res, "404 Not Found", {{"error", "TikZ artifact not found"}}, {}, req_origin);
+            return;
+        }
+
+        auto svg = tikz_renderer_->get_cached_svg(param);
+        if (!svg.has_value()) {
+            send_json(res, "404 Not Found", {{"error", "TikZ artifact not cached"}}, {}, req_origin);
+            return;
+        }
+
+        res->writeStatus("200 OK");
+        write_cors_headers(res, req_origin);
+        res->writeHeader("Content-Type", "image/svg+xml; charset=utf-8");
+        res->writeHeader("Cache-Control", "private, max-age=31536000, immutable");
+        res->writeHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        res->writeHeader("X-Content-Type-Options", "nosniff");
+        res->end(*svg);
+    });
+
     // GET /api/v1/workspaces/directory-details?path=<relative_path>
     app.get("/api/v1/workspaces/directory-details", [this](auto *res, auto *req) {
         std::string auth_hdr = std::string(req->getHeader("authorization"));
@@ -2273,7 +2503,12 @@ Result<void> Server::start() {
         renderer::RenderOptions opts{
             .standalone = standalone,
             .title = doc_res.value().title.empty() ? "Document" : doc_res.value().title,
-            .include_reviews = include_reviews
+            .include_reviews = include_reviews,
+            .tikz_svg_resolver = [this](std::string_view src) -> std::optional<std::string> {
+                if (!tikz_renderer_) return std::nullopt;
+                auto hash = renderer::TikzRenderer::compute_hash(src);
+                return tikz_renderer_->get_cached_svg(hash);
+            }
         };
 
         std::string content = doc_res.value().content;
@@ -2488,7 +2723,12 @@ Result<void> Server::start() {
         renderer::RenderOptions opts{
             .standalone = standalone,
             .title = doc_res.value().title.empty() ? "Document" : doc_res.value().title,
-            .include_reviews = include_reviews
+            .include_reviews = include_reviews,
+            .tikz_svg_resolver = [this](std::string_view src) -> std::optional<std::string> {
+                if (!tikz_renderer_) return std::nullopt;
+                auto hash = renderer::TikzRenderer::compute_hash(src);
+                return tikz_renderer_->get_cached_svg(hash);
+            }
         };
 
         std::string content = doc_res.value().content;
@@ -3340,6 +3580,9 @@ Result<void> Server::start() {
             if (room) {
                 room->mark_clean();
                 room_manager_->remove_room(doc_id);
+                if (persistence_worker_) {
+                    persistence_worker_->clear_flush_failure(doc_id);
+                }
             }
         }
         close_document_sockets(doc_id);
@@ -6943,6 +7186,9 @@ void Server::stop() {
         // so no further connections, HTTP requests, or WebSocket edits can arrive.
         if (search_thread_pool_) {
             search_thread_pool_->stop();
+        }
+        if (tikz_thread_pool_) {
+            tikz_thread_pool_->stop();
         }
 
         if (uws_loop_) {

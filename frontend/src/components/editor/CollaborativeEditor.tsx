@@ -76,9 +76,18 @@ export function getOrderedListLevel(
   return activeListIndents.length - 1;
 }
 
+function splitQuotePrefix(text: string): { quotePrefix: string; rest: string } {
+  const m = /^(\s*>[ \t]?)(.*)$/.exec(text);
+  if (m) {
+    return { quotePrefix: m[1], rest: m[2] };
+  }
+  return { quotePrefix: '', rest: text };
+}
+
 /**
  * Computes minimal changes to keep contiguous ordered lists sequentially numbered (1., 2., 3., ...)
- * across multiple indentation levels when items are added, removed, or reordered.
+ * across multiple indentation levels when items are added, removed, or reordered,
+ * including ordered lists inside blockquotes and callouts.
  */
 export function computeOrderedListRenumberingChanges(
   doc: Text
@@ -87,12 +96,21 @@ export function computeOrderedListRenumberingChanges(
   const activeListIndents = [0];
   const counters = new Map<number, number>();
   let inCodeFence = false;
+  let wasInQuote = false;
 
   for (let i = 1; i <= doc.lines; i++) {
     const line = doc.line(i);
-    const text = line.text;
+    const { quotePrefix, rest } = splitQuotePrefix(line.text);
+    const inQuote = quotePrefix.length > 0;
 
-    if (/^\s*```/.test(text)) {
+    if (inQuote !== wasInQuote) {
+      counters.clear();
+      activeListIndents.length = 1;
+      activeListIndents[0] = 0;
+      wasInQuote = inQuote;
+    }
+
+    if (/^\s*```/.test(rest)) {
       inCodeFence = !inCodeFence;
       counters.clear();
       activeListIndents.length = 1;
@@ -101,7 +119,7 @@ export function computeOrderedListRenumberingChanges(
     }
     if (inCodeFence) continue;
 
-    const olMatch = /^(\s*)(\d+)([.)])(?:\s+(.*))?$/.exec(text);
+    const olMatch = /^(\s*)(\d+)([.)])(?:\s+(.*))?$/.exec(rest);
     if (olMatch) {
       const level = getOrderedListLevel(olMatch[1], activeListIndents, counters);
       const numStr = olMatch[2];
@@ -117,8 +135,8 @@ export function computeOrderedListRenumberingChanges(
       const expectedStr = String(expected);
       if (numStr !== expectedStr) {
         changes.push({
-          from: line.from + olMatch[1].length,
-          to: line.from + olMatch[1].length + numStr.length,
+          from: line.from + quotePrefix.length + olMatch[1].length,
+          to: line.from + quotePrefix.length + olMatch[1].length + numStr.length,
           insert: expectedStr,
         });
       }
@@ -126,7 +144,7 @@ export function computeOrderedListRenumberingChanges(
     }
 
     // Check if nested unordered list or indented continuation line
-    const ulOrContMatch = /^(\s+)(?:[-*+]\s+|\S)/.exec(text);
+    const ulOrContMatch = /^(\s+)(?:[-*+]\s+|\S)/.exec(rest);
     if (ulOrContMatch && counters.size > 0) {
       const spaces = ulOrContMatch[1].replace(/\t/g, '  ').length;
       for (let k = activeListIndents.length - 1; k >= 0; k--) {
@@ -157,7 +175,8 @@ export function indentListCommand(view: EditorView): boolean {
 
   let hasList = false;
   for (let l = startLine.number; l <= endLine.number; l++) {
-    if (LIST_ITEM_REGEX.test(state.doc.line(l).text)) {
+    const { rest } = splitQuotePrefix(state.doc.line(l).text);
+    if (LIST_ITEM_REGEX.test(rest)) {
       hasList = true;
       break;
     }
@@ -167,8 +186,10 @@ export function indentListCommand(view: EditorView): boolean {
   const indentChanges: Array<{ from: number; to: number; insert: string }> = [];
   for (let l = startLine.number; l <= endLine.number; l++) {
     const line = state.doc.line(l);
-    if (LIST_ITEM_REGEX.test(line.text)) {
-      indentChanges.push({ from: line.from, to: line.from, insert: '  ' });
+    const { quotePrefix, rest } = splitQuotePrefix(line.text);
+    if (LIST_ITEM_REGEX.test(rest)) {
+      const insertPos = line.from + quotePrefix.length;
+      indentChanges.push({ from: insertPos, to: insertPos, insert: '  ' });
     }
   }
 
@@ -206,7 +227,8 @@ export function outdentListCommand(view: EditorView): boolean {
 
   let hasList = false;
   for (let l = startLine.number; l <= endLine.number; l++) {
-    if (LIST_ITEM_REGEX.test(state.doc.line(l).text)) {
+    const { rest } = splitQuotePrefix(state.doc.line(l).text);
+    if (LIST_ITEM_REGEX.test(rest)) {
       hasList = true;
       break;
     }
@@ -216,23 +238,25 @@ export function outdentListCommand(view: EditorView): boolean {
   const dedentChanges: Array<{ from: number; to: number; insert: string }> = [];
   for (let l = startLine.number; l <= endLine.number; l++) {
     const line = state.doc.line(l);
-    const match = LIST_ITEM_REGEX.exec(line.text);
+    const { quotePrefix, rest } = splitQuotePrefix(line.text);
+    const match = LIST_ITEM_REGEX.exec(rest);
     if (!match) continue;
 
+    const basePos = line.from + quotePrefix.length;
     const leadingSpaces = match[1];
     if (leadingSpaces.length >= 2) {
-      dedentChanges.push({ from: line.from, to: line.from + 2, insert: '' });
+      dedentChanges.push({ from: basePos, to: basePos + 2, insert: '' });
     } else if (leadingSpaces.length === 1) {
-      dedentChanges.push({ from: line.from, to: line.from + 1, insert: '' });
+      dedentChanges.push({ from: basePos, to: basePos + 1, insert: '' });
     } else {
       const fullMarkerMatch = /^(\s*(\d+[.)]|[-*+]|\d+[.)]\s+\[[ xX]\]|[-*+]\s+\[[ xX]\])\s*)(.*)$/.exec(
-        line.text
+        rest
       );
       if (fullMarkerMatch) {
         const markerWithSpaceLen = fullMarkerMatch[1].length;
         dedentChanges.push({
-          from: line.from,
-          to: line.from + markerWithSpaceLen,
+          from: basePos,
+          to: basePos + markerWithSpaceLen,
           insert: '',
         });
       }
@@ -298,11 +322,13 @@ export function continueListCommand(view: EditorView): boolean {
   }
 
   const line = state.doc.lineAt(sel.head);
-  const match = LIST_LINE_REGEX.exec(line.text);
+  const { quotePrefix, rest } = splitQuotePrefix(line.text);
+  const match = LIST_LINE_REGEX.exec(rest);
   if (!match) return false;
 
   const indentStr = match[1];
   const markerLen =
+    quotePrefix.length +
     indentStr.length +
     (match[2] ? match[2].length + match[3].length : match[4].length) +
     (match[5] ? match[5].length : 0);
@@ -318,11 +344,11 @@ export function continueListCommand(view: EditorView): boolean {
     const nextNum = isNaN(num) ? 1 : num + 1;
     const delimiter = match[3];
     const taskBox = match[5] ? ' [ ] ' : ' ';
-    nextPrefix = `${indentStr}${nextNum}${delimiter}${taskBox}`;
+    nextPrefix = `${quotePrefix}${indentStr}${nextNum}${delimiter}${taskBox}`;
   } else {
     const bullet = match[4];
     const taskBox = match[5] ? ' [ ] ' : ' ';
-    nextPrefix = `${indentStr}${bullet}${taskBox}`;
+    nextPrefix = `${quotePrefix}${indentStr}${bullet}${taskBox}`;
   }
 
   const restOfLine = line.text.slice(sel.head - line.from);
@@ -615,7 +641,7 @@ export const CollaborativeEditor: React.FC<CollaborativeEditorProps> = ({
           const sel = view.state.selection.main;
           if (sel.empty) {
             const line = view.state.doc.lineAt(sel.head);
-            const emptyMatch = EMPTY_LIST_ITEM_REGEX.exec(line.text);
+            const emptyMatch = EMPTY_LIST_ITEM_REGEX.exec(splitQuotePrefix(line.text).rest);
             if (emptyMatch && sel.head === line.to) {
               return outdentListCommand(view);
             }
@@ -636,7 +662,7 @@ export const CollaborativeEditor: React.FC<CollaborativeEditorProps> = ({
           const sel = view.state.selection.main;
           if (sel.empty) {
             const line = view.state.doc.lineAt(sel.head);
-            const match = EMPTY_LIST_ITEM_REGEX.exec(line.text);
+            const match = EMPTY_LIST_ITEM_REGEX.exec(splitQuotePrefix(line.text).rest);
             if (match && sel.head === line.to) {
               return outdentListCommand(view);
             }

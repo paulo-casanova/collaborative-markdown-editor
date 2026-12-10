@@ -257,6 +257,19 @@ int main() {
         assert(callout_html.find("<span class=\"cme-callout-title-text\">Security Notice</span>") != std::string::npos);
         assert(callout_html.find("Potential vulnerability.") != std::string::npos);
 
+        // Callout containing an ordered list should not leave stray </p> or wrap <ol> inside <p>
+        std::string callout_list_md =
+            "> [!WARNING]\n"
+            "> 1. First check\n"
+            "> 2. Second check\n";
+        std::string callout_list_html = cme::renderer::MarkdownRenderer::render_to_html(callout_list_md, opts);
+        assert(callout_list_html.find("<div class=\"cme-callout cme-callout-warning\" data-callout=\"warning\">") != std::string::npos);
+        assert(callout_list_html.find("<ol>") != std::string::npos);
+        assert(callout_list_html.find("<li>First check</li>") != std::string::npos);
+        assert(callout_list_html.find("<li>Second check</li>") != std::string::npos);
+        assert(callout_list_html.find("<p></p>") == std::string::npos);
+        assert(callout_list_html.find("<p><ol>") == std::string::npos);
+
         std::cout << "     [PASS] Mermaid diagram blocks converted into <div class=\"mermaid\">, empty code blocks, blockquotes & GFM alerts verified.\n";
     }
 

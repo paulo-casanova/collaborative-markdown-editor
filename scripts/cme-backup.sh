@@ -188,7 +188,7 @@ STORAGE_TAR="$STAGE_DIR/storage.tar.gz"
 if [[ -d "$STORAGE_DIR/content" ]]; then
     tar -czf "$STORAGE_TAR" -C "$STORAGE_DIR" content
 elif [[ -d "$STORAGE_DIR" ]]; then
-    tar -czf "$STORAGE_TAR" -C "$STORAGE_DIR" .
+    tar -czf "$STORAGE_TAR" --exclude='./cache' --exclude='./backups' -C "$STORAGE_DIR" .
 else
     mkdir -p "$STAGE_DIR/empty_content"
     tar -czf "$STORAGE_TAR" -C "$STAGE_DIR/empty_content" .
