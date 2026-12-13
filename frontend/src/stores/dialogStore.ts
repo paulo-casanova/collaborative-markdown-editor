@@ -30,6 +30,81 @@ export const sortDialogMessages = (messages: DialogMessage[]): DialogMessage[] =
 
 export type DialogWsStatus = 'connected' | 'connecting' | 'disconnected';
 
+export interface PendingDialogState {
+  startedAt: number;
+  lastActivityAt: number;
+  streamingContent: string;
+  activeToolActivity: { tool: string; status: string } | null;
+}
+
+export interface LastSeenDialogInfo {
+  messageId?: string;
+  timestamp?: number;
+  messageCount?: number;
+}
+
+const LAST_SEEN_STORAGE_KEY = 'cme_dialog_last_seen_v1';
+
+const parseTimestampMs = (iso?: string | null): number | undefined => {
+  if (!iso) return undefined;
+  const ms = new Date(iso).getTime();
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+const loadLastSeenStorage = (): Record<string, LastSeenDialogInfo> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LAST_SEEN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, LastSeenDialogInfo>;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+};
+
+const saveLastSeenStorage = (map: Record<string, LastSeenDialogInfo>): void => {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_SEEN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const hasNewerMessageThanSeen = (
+  dialog: Dialog,
+  seen: LastSeenDialogInfo | undefined
+): { isUnread: boolean; delta: number } => {
+  if (!seen) return { isUnread: false, delta: 0 };
+  const latestId = dialog.last_message_id ?? undefined;
+  const latestTs = parseTimestampMs(dialog.last_message_at);
+  const latestCount = typeof dialog.message_count === 'number' ? dialog.message_count : undefined;
+
+  if (latestId) {
+    if (seen.messageId && latestId === seen.messageId) {
+      return { isUnread: false, delta: 0 };
+    }
+    if (seen.timestamp !== undefined && latestTs !== undefined && latestTs < seen.timestamp) {
+      return { isUnread: false, delta: 0 };
+    }
+    const delta =
+      latestCount !== undefined && seen.messageCount !== undefined && latestCount > seen.messageCount
+        ? latestCount - seen.messageCount
+        : 1;
+    return { isUnread: true, delta };
+  }
+
+  if (latestCount !== undefined && seen.messageCount !== undefined && latestCount > seen.messageCount) {
+    return { isUnread: true, delta: latestCount - seen.messageCount };
+  }
+
+  return { isUnread: false, delta: 0 };
+};
+
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempts = 0;
 let isExplicitDisconnect = false;
@@ -70,14 +145,22 @@ export const startPendingPromptPolling = (dialogId: string) => {
           `⚠️ **Request Timed Out:** The AI agent did not respond within ${minutes} minutes. Please check that your local agent companion is running and connected, then try again.`,
         created_at: new Date().toISOString(),
       };
-      useDialogStore.setState((s) => ({
-        messages: sortDialogMessages([...s.messages, timeoutMsg]),
-        isGenerating: false,
-        generatingStartTime: null,
-        lastActivityTime: null,
-        activeToolActivity: null,
-        streamingContent: '',
-      }));
+      useDialogStore.setState((s) => {
+        const nextPending = { ...s.pendingDialogs };
+        delete nextPending[dialogId];
+        return {
+          messages: sortDialogMessages([...s.messages, timeoutMsg]),
+          isGenerating: false,
+          generatingStartTime: null,
+          lastActivityTime: null,
+          activeToolActivity: null,
+          streamingContent: '',
+          pendingDialogs: nextPending,
+          dialogs: s.dialogs.map((d) =>
+            d.id === dialogId ? { ...d, is_generating: false, generating_started_at: null } : d
+          ),
+        };
+      });
       return;
     }
 
@@ -114,6 +197,9 @@ interface DialogState {
   isGenerating: boolean;
   generatingStartTime: number | null;
   lastActivityTime: number | null;
+  pendingDialogs: Record<string, PendingDialogState>;
+  unreadCounts: Record<string, number>;
+  lastSeenByDialog: Record<string, LastSeenDialogInfo>;
   agentStatus: AgentStatus;
   streamingContent: string;
   activeToolActivity: { tool: string; status: string } | null;
@@ -145,7 +231,8 @@ interface DialogState {
   setPairingModalOpen: (open: boolean) => void;
   connectDialogWs: (dialogId: string) => void;
   disconnectDialogWs: () => void;
-  stopGeneration: () => Promise<void>;
+  stopGeneration: (targetDialogId?: string) => Promise<void>;
+  markDialogSeen: (dialogId: string, info?: LastSeenDialogInfo) => void;
   syncDocumentDialogPreference: (documentId: string) => Promise<void>;
 }
 
@@ -158,6 +245,9 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   isGenerating: false,
   generatingStartTime: null,
   lastActivityTime: null,
+  pendingDialogs: {},
+  unreadCounts: {},
+  lastSeenByDialog: loadLastSeenStorage(),
   agentStatus: {
     online: false,
     agent_name: '',
@@ -175,10 +265,127 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   hasMoreEarlierMessages: false,
   isLoadingEarlier: false,
 
+  markDialogSeen: (dialogId: string, info?: LastSeenDialogInfo) => {
+    if (!dialogId) return;
+    set((state) => {
+      const dialogMeta = state.dialogs.find((d) => d.id === dialogId);
+      const prevSeen = state.lastSeenByDialog[dialogId] || {};
+      const nextInfo: LastSeenDialogInfo = {
+        messageId: info?.messageId ?? dialogMeta?.last_message_id ?? prevSeen.messageId,
+        timestamp:
+          info?.timestamp ??
+          parseTimestampMs(dialogMeta?.last_message_at) ??
+          prevSeen.timestamp ??
+          Date.now(),
+        messageCount:
+          info?.messageCount ??
+          (typeof dialogMeta?.message_count === 'number' ? dialogMeta.message_count : prevSeen.messageCount),
+      };
+      const nextLastSeen = {
+        ...state.lastSeenByDialog,
+        [dialogId]: nextInfo,
+      };
+      saveLastSeenStorage(nextLastSeen);
+      const nextUnread = { ...state.unreadCounts };
+      delete nextUnread[dialogId];
+      return {
+        lastSeenByDialog: nextLastSeen,
+        unreadCounts: nextUnread,
+      };
+    });
+  },
+
   loadDialogs: async () => {
     try {
       const dialogs = await dialogApi.fetchDialogs();
-      set({ dialogs });
+      const state = get();
+      const activeId = state.activeDialogId;
+
+      const nextPending: Record<string, PendingDialogState> = { ...state.pendingDialogs };
+      const nextLastSeen: Record<string, LastSeenDialogInfo> = { ...state.lastSeenByDialog };
+      const nextUnread: Record<string, number> = { ...state.unreadCounts };
+      let lastSeenDirty = false;
+
+      const validIds = new Set(dialogs.map((d) => d.id));
+      for (const id of Object.keys(nextPending)) {
+        if (!validIds.has(id)) {
+          delete nextPending[id];
+        }
+      }
+      for (const id of Object.keys(nextUnread)) {
+        if (!validIds.has(id)) {
+          delete nextUnread[id];
+        }
+      }
+
+      for (const d of dialogs) {
+        // Reconcile server-reported generating state if provided
+        if (typeof d.is_generating === 'boolean') {
+          if (d.is_generating) {
+            const existing = nextPending[d.id];
+            const startedAt = d.generating_started_at ?? existing?.startedAt ?? Date.now();
+            nextPending[d.id] = {
+              startedAt,
+              lastActivityAt: existing?.lastActivityAt ?? startedAt,
+              streamingContent: existing?.streamingContent ?? '',
+              activeToolActivity: existing?.activeToolActivity ?? null,
+            };
+          } else {
+            delete nextPending[d.id];
+          }
+        }
+
+        // Reconcile seen / unread state
+        const latestTs = parseTimestampMs(d.last_message_at);
+        if (d.id === activeId) {
+          nextLastSeen[d.id] = {
+            messageId: d.last_message_id ?? nextLastSeen[d.id]?.messageId,
+            timestamp: latestTs ?? nextLastSeen[d.id]?.timestamp ?? Date.now(),
+            messageCount: typeof d.message_count === 'number' ? d.message_count : nextLastSeen[d.id]?.messageCount,
+          };
+          delete nextUnread[d.id];
+          lastSeenDirty = true;
+        } else if (!nextLastSeen[d.id]) {
+          // Baseline unseen historical dialogs on first load without falsely marking them unread
+          nextLastSeen[d.id] = {
+            messageId: d.last_message_id ?? undefined,
+            timestamp: latestTs ?? parseTimestampMs(d.updated_at) ?? Date.now(),
+            messageCount: typeof d.message_count === 'number' ? d.message_count : 0,
+          };
+          lastSeenDirty = true;
+        } else {
+          const check = hasNewerMessageThanSeen(d, nextLastSeen[d.id]);
+          if (check.isUnread) {
+            nextUnread[d.id] = Math.max(nextUnread[d.id] || 0, check.delta);
+          }
+        }
+      }
+
+      if (lastSeenDirty) {
+        saveLastSeenStorage(nextLastSeen);
+      }
+
+      const activePending = activeId ? nextPending[activeId] : undefined;
+      const updates: Partial<DialogState> = {
+        dialogs,
+        pendingDialogs: nextPending,
+        lastSeenByDialog: nextLastSeen,
+        unreadCounts: nextUnread,
+      };
+      if (activeId && activePending && !state.isGenerating) {
+        updates.isGenerating = true;
+        updates.generatingStartTime = activePending.startedAt;
+        updates.lastActivityTime = activePending.lastActivityAt;
+        updates.streamingContent = activePending.streamingContent;
+        updates.activeToolActivity = activePending.activeToolActivity;
+      }
+
+      set(updates);
+
+      if (activeId && activePending) {
+        startPendingPromptPolling(activeId);
+      }
+
       // If no active dialog and we have dialogs, select the first one
       if (!get().activeDialogId && dialogs.length > 0) {
         await get().selectDialog(dialogs[0].id);
@@ -189,34 +396,125 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   },
 
   selectDialog: async (dialogId: string, docIdToPersist?: string) => {
-    if (get().activeDialogId === dialogId) {
+    const prevState = get();
+    if (prevState.activeDialogId === dialogId) {
       return;
     }
 
-    // Disconnect any existing WS
+    // Preserve outgoing dialog's active generating state before switching away
+    const nextPending: Record<string, PendingDialogState> = { ...prevState.pendingDialogs };
+    if (prevState.activeDialogId && prevState.isGenerating) {
+      const startedAt = prevState.generatingStartTime || Date.now();
+      nextPending[prevState.activeDialogId] = {
+        startedAt,
+        lastActivityAt: prevState.lastActivityTime || startedAt,
+        streamingContent: prevState.streamingContent,
+        activeToolActivity: prevState.activeToolActivity,
+      };
+    }
+
+    // Disconnect any existing WS (does NOT cancel background agent execution)
     get().disconnectDialogWs();
+
+    const dialogMeta = prevState.dialogs.find((d) => d.id === dialogId);
+    let targetPending = nextPending[dialogId];
+    if (!targetPending && dialogMeta?.is_generating) {
+      const startedAt = dialogMeta.generating_started_at || Date.now();
+      targetPending = {
+        startedAt,
+        lastActivityAt: startedAt,
+        streamingContent: '',
+        activeToolActivity: null,
+      };
+      nextPending[dialogId] = targetPending;
+    }
+
+    const isTargetGenerating = Boolean(targetPending);
+    const nextUnread = { ...prevState.unreadCounts };
+    delete nextUnread[dialogId];
 
     set({
       activeDialogId: dialogId,
       messages: [],
-      streamingContent: '',
-      activeToolActivity: null,
+      streamingContent: targetPending?.streamingContent || '',
+      activeToolActivity: targetPending?.activeToolActivity || null,
       diffProposals: [],
       agentActions: [],
       isLoading: true,
-      isGenerating: false,
-      generatingStartTime: null,
-      lastActivityTime: null,
+      isGenerating: isTargetGenerating,
+      generatingStartTime: targetPending ? targetPending.startedAt : null,
+      lastActivityTime: targetPending ? targetPending.lastActivityAt : null,
+      pendingDialogs: nextPending,
+      unreadCounts: nextUnread,
       hasMoreEarlierMessages: false,
       isLoadingEarlier: false,
     });
 
+    if (isTargetGenerating) {
+      startPendingPromptPolling(dialogId);
+    }
+
     try {
       const messages = await dialogApi.fetchMessages(dialogId, 50);
-      set({
-        messages: sortDialogMessages(messages),
-        isLoading: false,
-        hasMoreEarlierMessages: messages.length >= 50,
+      if (get().activeDialogId !== dialogId) {
+        return;
+      }
+
+      const sorted = sortDialogMessages(messages);
+      const lastMsg = sorted.length > 0 ? sorted[sorted.length - 1] : undefined;
+
+      // If we thought it was pending locally, but an assistant/system reply is already persisted
+      // as the latest message (and no newer user message follows), clear generating state.
+      let stillGenerating = get().isGenerating;
+      if (stillGenerating && lastMsg && (lastMsg.role === 'assistant' || lastMsg.role === 'system')) {
+        stillGenerating = false;
+      }
+
+      set((s) => {
+        const updatedPending = { ...s.pendingDialogs };
+        if (!stillGenerating) {
+          delete updatedPending[dialogId];
+        }
+        return {
+          messages: sorted,
+          isLoading: false,
+          hasMoreEarlierMessages: messages.length >= 50,
+          isGenerating: stillGenerating,
+          generatingStartTime: stillGenerating ? s.generatingStartTime : null,
+          lastActivityTime: stillGenerating ? s.lastActivityTime : null,
+          streamingContent: stillGenerating ? s.streamingContent : '',
+          activeToolActivity: stillGenerating ? s.activeToolActivity : null,
+          pendingDialogs: updatedPending,
+          dialogs: s.dialogs.map((d) =>
+            d.id === dialogId
+              ? {
+                  ...d,
+                  is_generating: stillGenerating,
+                  generating_started_at: stillGenerating ? s.generatingStartTime : null,
+                  ...(lastMsg
+                    ? {
+                        last_message_id: lastMsg.id,
+                        last_message_role: lastMsg.role,
+                        last_message_at: lastMsg.created_at,
+                      }
+                    : {}),
+                }
+              : d
+          ),
+        };
+      });
+
+      if (stillGenerating) {
+        startPendingPromptPolling(dialogId);
+      } else {
+        stopPendingPromptPolling();
+      }
+
+      // Mark this dialog as seen at its latest message
+      get().markDialogSeen(dialogId, {
+        messageId: lastMsg?.id,
+        timestamp: parseTimestampMs(lastMsg?.created_at) ?? Date.now(),
+        messageCount: Math.max(sorted.length, dialogMeta?.message_count ?? 0),
       });
 
       // Connect real-time WebSocket stream for this dialog
@@ -228,7 +526,9 @@ export const useDialogStore = create<DialogState>((set, get) => ({
       }
     } catch (err) {
       console.warn(`[DialogStore] Failed to select dialog ${dialogId}:`, err);
-      set({ isLoading: false });
+      if (get().activeDialogId === dialogId) {
+        set({ isLoading: false });
+      }
     }
   },
 
@@ -257,8 +557,21 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   deleteDialog: async (dialogId: string) => {
     try {
       await dialogApi.deleteDialog(dialogId);
-      const remaining = get().dialogs.filter((d) => d.id !== dialogId);
-      set({ dialogs: remaining });
+      const stateBefore = get();
+      const remaining = stateBefore.dialogs.filter((d) => d.id !== dialogId);
+      const nextPending = { ...stateBefore.pendingDialogs };
+      delete nextPending[dialogId];
+      const nextUnread = { ...stateBefore.unreadCounts };
+      delete nextUnread[dialogId];
+      const nextLastSeen = { ...stateBefore.lastSeenByDialog };
+      delete nextLastSeen[dialogId];
+      saveLastSeenStorage(nextLastSeen);
+      set({
+        dialogs: remaining,
+        pendingDialogs: nextPending,
+        unreadCounts: nextUnread,
+        lastSeenByDialog: nextLastSeen,
+      });
 
       if (get().activeDialogId === dialogId) {
         if (remaining.length > 0) {
@@ -301,15 +614,34 @@ export const useDialogStore = create<DialogState>((set, get) => ({
       agent_dispatched: isOnline,
     };
 
-    set((state) => ({
-      messages: sortDialogMessages([...state.messages, optimisticMsg]),
-      isSending: true,
-      isGenerating: isOnline,
-      generatingStartTime: isOnline ? Date.now() : null,
-      lastActivityTime: isOnline ? Date.now() : null,
-      streamingContent: '',
-      activeToolActivity: null,
-    }));
+    const startedAt = isOnline ? Date.now() : null;
+
+    set((state) => {
+      const nextPending = { ...state.pendingDialogs };
+      if (isOnline && startedAt !== null) {
+        nextPending[activeId] = {
+          startedAt,
+          lastActivityAt: startedAt,
+          streamingContent: '',
+          activeToolActivity: null,
+        };
+      }
+      return {
+        messages: sortDialogMessages([...state.messages, optimisticMsg]),
+        isSending: true,
+        isGenerating: isOnline,
+        generatingStartTime: startedAt,
+        lastActivityTime: startedAt,
+        streamingContent: '',
+        activeToolActivity: null,
+        pendingDialogs: nextPending,
+        dialogs: state.dialogs.map((d) =>
+          d.id === activeId
+            ? { ...d, is_generating: isOnline, generating_started_at: startedAt }
+            : d
+        ),
+      };
+    });
 
     if (isOnline) {
       startPendingPromptPolling(activeId);
@@ -322,29 +654,89 @@ export const useDialogStore = create<DialogState>((set, get) => ({
           (m) => m.id !== tempId && m.id !== msg.id
         );
         const shouldGenerate = msg.agent_dispatched ?? state.agentStatus.online;
-        if (shouldGenerate) {
-          startPendingPromptPolling(activeId);
+        const effectiveStart = shouldGenerate
+          ? (msg.generating_started_at || state.generatingStartTime || Date.now())
+          : null;
+        const nextPending = { ...state.pendingDialogs };
+        if (shouldGenerate && effectiveStart !== null) {
+          nextPending[activeId] = {
+            startedAt: effectiveStart,
+            lastActivityAt: state.lastActivityTime || effectiveStart,
+            streamingContent: state.activeDialogId === activeId ? state.streamingContent : (nextPending[activeId]?.streamingContent || ''),
+            activeToolActivity: state.activeDialogId === activeId ? state.activeToolActivity : (nextPending[activeId]?.activeToolActivity || null),
+          };
         } else {
-          stopPendingPromptPolling();
+          delete nextPending[activeId];
         }
+
+        const isStillActive = state.activeDialogId === activeId;
+        if (isStillActive) {
+          if (shouldGenerate) {
+            startPendingPromptPolling(activeId);
+          } else {
+            stopPendingPromptPolling();
+          }
+        }
+
+        const merged = isStillActive ? sortDialogMessages([...filtered, msg]) : state.messages;
+
         return {
-          messages: sortDialogMessages([...filtered, msg]),
+          messages: merged,
           isSending: false,
-          isGenerating: shouldGenerate,
-          generatingStartTime: shouldGenerate ? (state.generatingStartTime || Date.now()) : null,
-          lastActivityTime: shouldGenerate ? (state.lastActivityTime || Date.now()) : null,
+          ...(isStillActive
+            ? {
+                isGenerating: shouldGenerate,
+                generatingStartTime: effectiveStart,
+                lastActivityTime: shouldGenerate ? (state.lastActivityTime || effectiveStart) : null,
+              }
+            : {}),
+          pendingDialogs: nextPending,
+          dialogs: state.dialogs.map((d) =>
+            d.id === activeId
+              ? {
+                  ...d,
+                  is_generating: shouldGenerate,
+                  generating_started_at: effectiveStart,
+                  last_message_id: msg.id,
+                  last_message_role: msg.role,
+                  last_message_at: msg.created_at,
+                  updated_at: msg.created_at,
+                  message_count: (d.message_count ?? 0) + 1,
+                }
+              : d
+          ),
         };
+      });
+
+      // Record user's own message as seen so if user switches away before reply arrives,
+      // the incoming assistant reply will reliably show as unread.
+      get().markDialogSeen(activeId, {
+        messageId: msg.id,
+        timestamp: parseTimestampMs(msg.created_at) ?? Date.now(),
       });
     } catch (err) {
       console.warn('[DialogStore] Failed to send message:', err);
       stopPendingPromptPolling();
-      set((state) => ({
-        messages: state.messages.filter((m) => m.id !== tempId),
-        isSending: false,
-        isGenerating: false,
-        generatingStartTime: null,
-        lastActivityTime: null,
-      }));
+      set((state) => {
+        const nextPending = { ...state.pendingDialogs };
+        delete nextPending[activeId];
+        const isStillActive = state.activeDialogId === activeId;
+        return {
+          messages: isStillActive ? state.messages.filter((m) => m.id !== tempId) : state.messages,
+          isSending: false,
+          ...(isStillActive
+            ? {
+                isGenerating: false,
+                generatingStartTime: null,
+                lastActivityTime: null,
+              }
+            : {}),
+          pendingDialogs: nextPending,
+          dialogs: state.dialogs.map((d) =>
+            d.id === activeId ? { ...d, is_generating: false, generating_started_at: null } : d
+          ),
+        };
+      });
     }
   },
 
@@ -395,18 +787,50 @@ export const useDialogStore = create<DialogState>((set, get) => ({
         (m) => m.id.startsWith('temp-user-') && !sorted.some((s) => s.content === m.content)
       );
 
-      set({
-        messages: sortDialogMessages([...Array.from(messageMap.values()), ...optimistic]),
-        ...(shouldClearGenerating
-          ? {
-              isGenerating: false,
-              generatingStartTime: null,
-              lastActivityTime: null,
-              activeToolActivity: null,
-              streamingContent: '',
-            }
-          : {}),
+      const mergedMessages = sortDialogMessages([...Array.from(messageMap.values()), ...optimistic]);
+      const latestMerged = mergedMessages.length > 0 ? mergedMessages[mergedMessages.length - 1] : undefined;
+
+      set((state) => {
+        const nextPending = { ...state.pendingDialogs };
+        if (shouldClearGenerating) {
+          delete nextPending[dialogId];
+        }
+        return {
+          messages: mergedMessages,
+          pendingDialogs: nextPending,
+          dialogs: state.dialogs.map((d) =>
+            d.id === dialogId
+              ? {
+                  ...d,
+                  ...(shouldClearGenerating ? { is_generating: false, generating_started_at: null } : {}),
+                  ...(latestMerged && !latestMerged.id.startsWith('temp-user-')
+                    ? {
+                        last_message_id: latestMerged.id,
+                        last_message_role: latestMerged.role,
+                        last_message_at: latestMerged.created_at,
+                      }
+                    : {}),
+                }
+              : d
+          ),
+          ...(shouldClearGenerating
+            ? {
+                isGenerating: false,
+                generatingStartTime: null,
+                lastActivityTime: null,
+                activeToolActivity: null,
+                streamingContent: '',
+              }
+            : {}),
+        };
       });
+
+      if (latestMerged && !latestMerged.id.startsWith('temp-user-')) {
+        get().markDialogSeen(dialogId, {
+          messageId: latestMerged.id,
+          timestamp: parseTimestampMs(latestMerged.created_at) ?? Date.now(),
+        });
+      }
 
       if (shouldClearGenerating) {
         stopPendingPromptPolling();
@@ -598,7 +1022,196 @@ export const useDialogStore = create<DialogState>((set, get) => ({
           const data = JSON.parse(event.data);
           const type = data.type;
 
-          if (type === 'agent_status') {
+          if (type === 'connected') {
+            set((state) => {
+              const nextPending: Record<string, PendingDialogState> = {};
+              const serverPending = data.pending_dialogs;
+              if (serverPending && typeof serverPending === 'object') {
+                for (const [dlgId, info] of Object.entries<any>(serverPending)) {
+                  const prev = state.pendingDialogs[dlgId];
+                  const startedAt = Number(info?.started_at) || prev?.startedAt || Date.now();
+                  const lastActivityAt = Number(info?.last_activity_at) || prev?.lastActivityAt || startedAt;
+                  nextPending[dlgId] = {
+                    startedAt,
+                    lastActivityAt,
+                    streamingContent: prev?.streamingContent || '',
+                    activeToolActivity: prev?.activeToolActivity || null,
+                  };
+                }
+              } else {
+                Object.assign(nextPending, state.pendingDialogs);
+              }
+
+              const updates: Partial<DialogState> = {
+                pendingDialogs: nextPending,
+                dialogs: state.dialogs.map((d) => {
+                  const p = nextPending[d.id];
+                  return {
+                    ...d,
+                    is_generating: Boolean(p),
+                    generating_started_at: p ? p.startedAt : null,
+                  };
+                }),
+              };
+
+              if (data.dialog_id === state.activeDialogId && typeof data.is_generating === 'boolean') {
+                if (data.is_generating) {
+                  const startedAt =
+                    Number(data.generating_started_at) ||
+                    nextPending[data.dialog_id]?.startedAt ||
+                    state.generatingStartTime ||
+                    Date.now();
+                  const lastActivityAt =
+                    Number(data.last_activity_at) ||
+                    nextPending[data.dialog_id]?.lastActivityAt ||
+                    Date.now();
+                  const streamText =
+                    typeof data.streaming_content === 'string' && data.streaming_content.length > 0
+                      ? data.streaming_content
+                      : state.streamingContent;
+                  const toolAct =
+                    data.active_tool_activity && typeof data.active_tool_activity === 'object'
+                      ? {
+                          tool: data.active_tool_activity.tool || 'local_tool',
+                          status: data.active_tool_activity.status || 'running',
+                        }
+                      : state.activeToolActivity;
+
+                  nextPending[data.dialog_id] = {
+                    startedAt,
+                    lastActivityAt,
+                    streamingContent: streamText,
+                    activeToolActivity: toolAct,
+                  };
+                  updates.isGenerating = true;
+                  updates.generatingStartTime = startedAt;
+                  updates.lastActivityTime = lastActivityAt;
+                  updates.streamingContent = streamText;
+                  updates.activeToolActivity = toolAct;
+                } else {
+                  delete nextPending[data.dialog_id];
+                  updates.isGenerating = false;
+                  updates.generatingStartTime = null;
+                  updates.lastActivityTime = null;
+                  updates.streamingContent = '';
+                  updates.activeToolActivity = null;
+                }
+              }
+
+              return updates;
+            });
+
+            if (data.dialog_id === get().activeDialogId) {
+              if (data.is_generating === true) {
+                startPendingPromptPolling(data.dialog_id);
+              } else if (data.is_generating === false) {
+                stopPendingPromptPolling();
+              }
+            }
+          } else if (type === 'dialog_status' || type === 'dialog_activity') {
+            const targetId: string | undefined = data.dialog_id;
+            if (targetId) {
+              const isActive = targetId === get().activeDialogId;
+              const isGen = Boolean(data.is_generating);
+              const startedAt = Number(data.generating_started_at) || Date.now();
+              const latestMsgId: string | undefined =
+                typeof data.last_message_id === 'string' && data.last_message_id.length > 0
+                  ? data.last_message_id
+                  : undefined;
+              const latestMsgRole: string | undefined =
+                typeof data.last_message_role === 'string' ? data.last_message_role : undefined;
+              const latestMsgAt: string | undefined =
+                typeof data.last_message_at === 'string' ? data.last_message_at : undefined;
+
+              set((state) => {
+                const nextPending = { ...state.pendingDialogs };
+                if (isGen) {
+                  const prev = nextPending[targetId];
+                  nextPending[targetId] = {
+                    startedAt: prev?.startedAt || startedAt,
+                    lastActivityAt: Date.now(),
+                    streamingContent: prev?.streamingContent || '',
+                    activeToolActivity: prev?.activeToolActivity || null,
+                  };
+                } else if (typeof data.is_generating === 'boolean') {
+                  delete nextPending[targetId];
+                }
+
+                const nextUnread = { ...state.unreadCounts };
+                const nextLastSeen = { ...state.lastSeenByDialog };
+                let lastSeenChanged = false;
+
+                if (latestMsgId) {
+                  if (isActive) {
+                    delete nextUnread[targetId];
+                    nextLastSeen[targetId] = {
+                      ...nextLastSeen[targetId],
+                      messageId: latestMsgId,
+                      timestamp: parseTimestampMs(latestMsgAt) ?? Date.now(),
+                    };
+                    lastSeenChanged = true;
+                  } else if (type === 'dialog_activity' || (latestMsgRole && latestMsgRole !== 'user')) {
+                    if (nextLastSeen[targetId]?.messageId !== latestMsgId) {
+                      nextUnread[targetId] = (nextUnread[targetId] || 0) + 1;
+                    }
+                  }
+                }
+
+                if (lastSeenChanged) {
+                  saveLastSeenStorage(nextLastSeen);
+                }
+
+                const updates: Partial<DialogState> = {
+                  pendingDialogs: nextPending,
+                  unreadCounts: nextUnread,
+                  lastSeenByDialog: nextLastSeen,
+                  dialogs: state.dialogs.map((d) =>
+                    d.id === targetId
+                      ? {
+                          ...d,
+                          ...(typeof data.is_generating === 'boolean'
+                            ? {
+                                is_generating: isGen,
+                                generating_started_at: isGen ? nextPending[targetId]?.startedAt ?? startedAt : null,
+                              }
+                            : {}),
+                          ...(latestMsgId
+                            ? {
+                                last_message_id: latestMsgId,
+                                last_message_role: latestMsgRole ?? d.last_message_role,
+                                last_message_at: latestMsgAt ?? d.last_message_at,
+                                updated_at: latestMsgAt ?? d.updated_at,
+                                message_count:
+                                  d.last_message_id === latestMsgId
+                                    ? d.message_count
+                                    : (d.message_count ?? 0) + 1,
+                              }
+                            : {}),
+                        }
+                      : d
+                  ),
+                };
+
+                if (isActive && typeof data.is_generating === 'boolean') {
+                  if (isGen && !state.isGenerating) {
+                    updates.isGenerating = true;
+                    updates.generatingStartTime = nextPending[targetId]?.startedAt ?? startedAt;
+                    updates.lastActivityTime = Date.now();
+                  } else if (!isGen && type === 'dialog_status') {
+                    updates.isGenerating = false;
+                    updates.generatingStartTime = null;
+                    updates.lastActivityTime = null;
+                  }
+                }
+
+                return updates;
+              });
+
+              if (isActive && isGen) {
+                startPendingPromptPolling(targetId);
+              }
+            }
+          } else if (type === 'agent_status') {
             const online = Boolean(data.online);
             set((state) => {
               const updates: Partial<DialogState> = {
@@ -609,13 +1222,21 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   capabilities: data.capabilities || [],
                 },
               };
-              if (!online && state.isGenerating) {
+              if (!online) {
                 stopPendingPromptPolling();
-                updates.isGenerating = false;
-                updates.generatingStartTime = null;
-                updates.lastActivityTime = null;
-                updates.activeToolActivity = null;
-                updates.streamingContent = '';
+                updates.pendingDialogs = {};
+                updates.dialogs = state.dialogs.map((d) => ({
+                  ...d,
+                  is_generating: false,
+                  generating_started_at: null,
+                }));
+                if (state.isGenerating) {
+                  updates.isGenerating = false;
+                  updates.generatingStartTime = null;
+                  updates.lastActivityTime = null;
+                  updates.activeToolActivity = null;
+                  updates.streamingContent = '';
+                }
               }
               return updates;
             });
@@ -634,19 +1255,51 @@ export const useDialogStore = create<DialogState>((set, get) => ({
             }
           } else if (type === 'token_stream') {
             if (data.dialog_id === get().activeDialogId && data.delta) {
-              set((state) => ({
-                streamingContent: state.streamingContent + data.delta,
-                lastActivityTime: Date.now(),
-              }));
+              set((state) => {
+                const now = Date.now();
+                const startedAt = state.generatingStartTime || state.pendingDialogs[data.dialog_id]?.startedAt || now;
+                const nextStream = state.streamingContent + data.delta;
+                return {
+                  isGenerating: true,
+                  generatingStartTime: startedAt,
+                  streamingContent: nextStream,
+                  lastActivityTime: now,
+                  pendingDialogs: {
+                    ...state.pendingDialogs,
+                    [data.dialog_id]: {
+                      startedAt,
+                      lastActivityAt: now,
+                      streamingContent: nextStream,
+                      activeToolActivity: state.activeToolActivity,
+                    },
+                  },
+                };
+              });
             }
           } else if (type === 'tool_activity') {
             if (data.dialog_id === get().activeDialogId) {
-              set({
-                activeToolActivity: {
+              set((state) => {
+                const now = Date.now();
+                const startedAt = state.generatingStartTime || state.pendingDialogs[data.dialog_id]?.startedAt || now;
+                const toolAct = {
                   tool: data.tool || 'local_tool',
                   status: data.status || 'running',
-                },
-                lastActivityTime: Date.now(),
+                };
+                return {
+                  isGenerating: true,
+                  generatingStartTime: startedAt,
+                  activeToolActivity: toolAct,
+                  lastActivityTime: now,
+                  pendingDialogs: {
+                    ...state.pendingDialogs,
+                    [data.dialog_id]: {
+                      startedAt,
+                      lastActivityAt: now,
+                      streamingContent: state.streamingContent,
+                      activeToolActivity: toolAct,
+                    },
+                  },
+                };
               });
             }
           } else if (type === 'diff_proposal') {
@@ -688,11 +1341,14 @@ export const useDialogStore = create<DialogState>((set, get) => ({
               })();
             }
           } else if (type === 'prompt_complete' || type === 'prompt_stopped' || type === 'prompt_failed') {
-            if (data.dialog_id === get().activeDialogId) {
+            const targetId: string | undefined = data.dialog_id;
+            const assistantMsg: DialogMessage | undefined = data.message;
+            if (targetId === get().activeDialogId) {
               stopPendingPromptPolling();
               // Finalize message turn: clear streaming buffer and refresh message history
-              const assistantMsg: DialogMessage | undefined = data.message;
               set((state) => {
+                const nextPending = { ...state.pendingDialogs };
+                if (targetId) delete nextPending[targetId];
                 const updated = assistantMsg
                   ? sortDialogMessages([
                       ...state.messages.filter((m) => m.id !== assistantMsg.id),
@@ -706,8 +1362,32 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   isGenerating: false,
                   generatingStartTime: null,
                   lastActivityTime: null,
+                  pendingDialogs: nextPending,
+                  dialogs: state.dialogs.map((d) =>
+                    d.id === targetId
+                      ? {
+                          ...d,
+                          is_generating: false,
+                          generating_started_at: null,
+                          ...(assistantMsg
+                            ? {
+                                last_message_id: assistantMsg.id,
+                                last_message_role: assistantMsg.role,
+                                last_message_at: assistantMsg.created_at,
+                                updated_at: assistantMsg.created_at,
+                              }
+                            : {}),
+                        }
+                      : d
+                  ),
                 };
               });
+              if (targetId && assistantMsg) {
+                get().markDialogSeen(targetId, {
+                  messageId: assistantMsg.id,
+                  timestamp: parseTimestampMs(assistantMsg.created_at) ?? Date.now(),
+                });
+              }
               void (async () => {
                 const msgs = await dialogApi.fetchMessages(dialogId, 50);
                 if (get().activeDialogId === dialogId) {
@@ -721,9 +1401,47 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   for (const m of msgs) {
                     messageMap.set(m.id, m);
                   }
-                  set({ messages: sortDialogMessages(Array.from(messageMap.values())) });
+                  const sortedFinal = sortDialogMessages(Array.from(messageMap.values()));
+                  set({ messages: sortedFinal });
+                  const latestFinal = sortedFinal[sortedFinal.length - 1];
+                  if (latestFinal) {
+                    get().markDialogSeen(dialogId, {
+                      messageId: latestFinal.id,
+                      timestamp: parseTimestampMs(latestFinal.created_at) ?? Date.now(),
+                    });
+                  }
                 }
               })();
+            } else if (targetId) {
+              set((state) => {
+                const nextPending = { ...state.pendingDialogs };
+                delete nextPending[targetId];
+                const nextUnread = { ...state.unreadCounts };
+                if (assistantMsg && state.lastSeenByDialog[targetId]?.messageId !== assistantMsg.id) {
+                  nextUnread[targetId] = (nextUnread[targetId] || 0) + 1;
+                }
+                return {
+                  pendingDialogs: nextPending,
+                  unreadCounts: nextUnread,
+                  dialogs: state.dialogs.map((d) =>
+                    d.id === targetId
+                      ? {
+                          ...d,
+                          is_generating: false,
+                          generating_started_at: null,
+                          ...(assistantMsg
+                            ? {
+                                last_message_id: assistantMsg.id,
+                                last_message_role: assistantMsg.role,
+                                last_message_at: assistantMsg.created_at,
+                                updated_at: assistantMsg.created_at,
+                              }
+                            : {}),
+                        }
+                      : d
+                  ),
+                };
+              });
             }
           }
         } catch {
@@ -774,16 +1492,21 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     }
   },
 
-  stopGeneration: async () => {
-    stopPendingPromptPolling();
+  stopGeneration: async (targetDialogId?: string) => {
     const activeId = get().activeDialogId;
-    if (!activeId) return;
+    const targetId = targetDialogId || activeId;
+    if (!targetId) return;
 
-    // Send stop event over WS immediately if open
+    const isStoppingActive = targetId === activeId;
+    if (isStoppingActive) {
+      stopPendingPromptPolling();
+    }
+
+    // Send stop event over WS immediately if open and targeting active dialog
     const ws = get().ws;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (isStoppingActive && ws && ws.readyState === WebSocket.OPEN) {
       try {
-        ws.send(JSON.stringify({ type: 'stop_prompt', dialog_id: activeId }));
+        ws.send(JSON.stringify({ type: 'stop_prompt', dialog_id: targetId }));
       } catch (err) {
         console.warn('[DialogStore] Failed to send stop_prompt via WS:', err);
       }
@@ -791,17 +1514,29 @@ export const useDialogStore = create<DialogState>((set, get) => ({
 
     // Call REST endpoint to ensure backend and agent process are halted
     try {
-      await dialogApi.stopDialogPrompt(activeId);
+      await dialogApi.stopDialogPrompt(targetId);
     } catch (err) {
       console.warn('[DialogStore] Failed to call stopDialogPrompt API:', err);
     }
 
-    set({
-      isGenerating: false,
-      generatingStartTime: null,
-      lastActivityTime: null,
-      activeToolActivity: null,
-      streamingContent: '',
+    set((state) => {
+      const nextPending = { ...state.pendingDialogs };
+      delete nextPending[targetId];
+      return {
+        pendingDialogs: nextPending,
+        dialogs: state.dialogs.map((d) =>
+          d.id === targetId ? { ...d, is_generating: false, generating_started_at: null } : d
+        ),
+        ...(state.activeDialogId === targetId
+          ? {
+              isGenerating: false,
+              generatingStartTime: null,
+              lastActivityTime: null,
+              activeToolActivity: null,
+              streamingContent: '',
+            }
+          : {}),
+      };
     });
   },
 

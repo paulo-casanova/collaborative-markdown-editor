@@ -616,6 +616,76 @@ int main() {
         std::cout << "  [PASS] POST /api/v1/dialogs/:id/stop verified.\n";
     }
 
+    // 2.12 Per-dialog running state & last_message metadata in AgentManager and REST API
+    {
+        // Unit test AgentManager multi-dialog pending tracking & stream buffering
+        AgentManager mgr;
+        int64_t ts1 = mgr.track_prompt_started(alice_id, "dlg-unit-1");
+        int64_t ts2 = mgr.track_prompt_started(alice_id, "dlg-unit-2");
+        assert(ts1 > 0 && ts2 >= ts1);
+        mgr.append_streaming_delta("dlg-unit-1", "Hello ");
+        mgr.append_streaming_delta("dlg-unit-1", "world");
+        mgr.update_tool_activity("dlg-unit-1", "search", "running");
+
+        auto info1 = mgr.get_pending_prompt_info("dlg-unit-1");
+        assert(info1.has_value());
+        assert(info1->started_at_ms == ts1);
+        assert(info1->streaming_content == "Hello world");
+        assert(info1->active_tool == "search");
+        assert(info1->active_tool_status == "running");
+
+        auto all_alice = mgr.get_user_pending_prompts(alice_id);
+        assert(all_alice.size() == 2);
+        assert(all_alice.count("dlg-unit-1") == 1);
+        assert(all_alice.count("dlg-unit-2") == 1);
+
+        mgr.track_prompt_completed("dlg-unit-1");
+        assert(!mgr.is_prompt_pending("dlg-unit-1"));
+        assert(mgr.is_prompt_pending("dlg-unit-2"));
+
+        // Verify REST GET /api/v1/dialogs & GET /api/v1/dialogs/:id include last_message_* & is_generating
+        nlohmann::json d_body = {{"title", "Metadata Status Thread"}};
+        auto create_resp = http_curl("POST", base_url + "/api/v1/dialogs",
+                                     {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, d_body.dump());
+        assert(create_resp.status_code == 201);
+        std::string meta_dlg_id = nlohmann::json::parse(create_resp.body)["id"].get<std::string>();
+
+        nlohmann::json msg_body = {{"role", "assistant"}, {"content", "Background reply ready"}};
+        auto msg_resp = http_curl("POST", base_url + "/api/v1/dialogs/" + meta_dlg_id + "/messages",
+                                  {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, msg_body.dump());
+        assert(msg_resp.status_code == 201);
+        std::string meta_msg_id = nlohmann::json::parse(msg_resp.body)["id"].get<std::string>();
+
+        auto list_resp = http_curl("GET", base_url + "/api/v1/dialogs",
+                                   {"Authorization: Bearer " + alice_token});
+        assert(list_resp.status_code == 200);
+        auto list_json = nlohmann::json::parse(list_resp.body);
+        bool found_meta = false;
+        for (const auto& item : list_json) {
+            if (item["id"] == meta_dlg_id) {
+                found_meta = true;
+                assert(item["is_generating"] == false);
+                assert(item["generating_started_at"].is_null());
+                assert(item["last_message_id"] == meta_msg_id);
+                assert(item["last_message_role"] == "assistant");
+                assert(!item["last_message_at"].is_null());
+            }
+        }
+        assert(found_meta);
+
+        auto single_resp = http_curl("GET", base_url + "/api/v1/dialogs/" + meta_dlg_id,
+                                     {"Authorization: Bearer " + alice_token});
+        assert(single_resp.status_code == 200);
+        auto single_json = nlohmann::json::parse(single_resp.body);
+        assert(single_json["is_generating"] == false);
+        assert(single_json["last_message_id"] == meta_msg_id);
+        assert(single_json["last_message_role"] == "assistant");
+
+        http_curl("DELETE", base_url + "/api/v1/dialogs/" + meta_dlg_id,
+                  {"Authorization: Bearer " + alice_token});
+        std::cout << "  [PASS] Multi-dialog running state & last_message metadata verified.\n";
+    }
+
     std::cout << "[TEST] Stopping server...\n";
     server->stop();
     server_thread.join();

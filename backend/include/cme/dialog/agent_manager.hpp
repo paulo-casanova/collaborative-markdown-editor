@@ -13,6 +13,7 @@
 #include <functional>
 #include <chrono>
 #include <optional>
+#include <cstdint>
 #include <nlohmann/json.hpp>
 
 namespace cme::dialog {
@@ -28,6 +29,19 @@ struct AgentConnectionInfo {
 };
 
 /**
+ * @struct ActivePromptInfo
+ * @brief Runtime state for an in-flight prompt request on a dialog thread.
+ */
+struct ActivePromptInfo {
+    std::string user_id;
+    int64_t started_at_ms{0};
+    int64_t last_activity_ms{0};
+    std::string streaming_content;
+    std::string active_tool;
+    std::string active_tool_status;
+};
+
+/**
  * @class AgentManager
  * @brief Coordinates active agent sessions, presence tracking, and outbound request routing.
  */
@@ -35,6 +49,7 @@ class AgentManager {
 public:
     using PublishAgentFn = std::function<void(const std::string& user_id, const std::string& message)>;
     using PublishDialogFn = std::function<void(const std::string& dialog_id, const std::string& message)>;
+    using PublishUserFn = std::function<void(const std::string& user_id, const std::string& message)>;
 
     AgentManager() = default;
 
@@ -78,6 +93,13 @@ public:
     }
 
     /**
+     * @brief Sets publisher callback for dispatching messages to a user's pub/sub topic.
+     */
+    void set_publish_to_user_fn(PublishUserFn fn) {
+        publish_user_fn_ = std::move(fn);
+    }
+
+    /**
      * @brief Sends a JSON payload to a user's active local agent.
      * @return True if agent was online and message was queued, false otherwise.
      */
@@ -89,9 +111,25 @@ public:
     void send_to_dialog(const std::string& dialog_id, const std::string& message);
 
     /**
-     * @brief Marks that a prompt has started for a dialog and user.
+     * @brief Broadcasts a JSON event payload to all UI dialog connections for a user.
      */
-    void track_prompt_started(const std::string& user_id, const std::string& dialog_id);
+    void send_to_user(const std::string& user_id, const std::string& message);
+
+    /**
+     * @brief Marks that a prompt has started for a dialog and user.
+     * @return Start timestamp in Unix epoch milliseconds.
+     */
+    int64_t track_prompt_started(const std::string& user_id, const std::string& dialog_id);
+
+    /**
+     * @brief Appends a streamed token delta to the in-flight prompt buffer for a dialog.
+     */
+    void append_streaming_delta(const std::string& dialog_id, const std::string& delta);
+
+    /**
+     * @brief Updates the active tool activity for an in-flight prompt on a dialog.
+     */
+    void update_tool_activity(const std::string& dialog_id, const std::string& tool, const std::string& status);
 
     /**
      * @brief Marks that a prompt has completed or terminated for a dialog.
@@ -104,6 +142,16 @@ public:
     [[nodiscard]] bool is_prompt_pending(const std::string& dialog_id) const;
 
     /**
+     * @brief Retrieves a snapshot of active prompt metadata for a dialog, if running.
+     */
+    [[nodiscard]] std::optional<ActivePromptInfo> get_pending_prompt_info(const std::string& dialog_id) const;
+
+    /**
+     * @brief Retrieves snapshots of all active prompts for a user, keyed by dialog_id.
+     */
+    [[nodiscard]] std::unordered_map<std::string, ActivePromptInfo> get_user_pending_prompts(const std::string& user_id) const;
+
+    /**
      * @brief Clears and returns all pending dialog_ids for a user (e.g. upon agent disconnect).
      */
     std::vector<std::string> get_and_clear_pending_dialogs(const std::string& user_id);
@@ -111,10 +159,11 @@ public:
 private:
     mutable std::mutex mutex_;
     std::unordered_map<std::string, AgentConnectionInfo> agents_;
-    std::unordered_map<std::string, std::string> active_dialog_prompts_;
+    std::unordered_map<std::string, ActivePromptInfo> active_dialog_prompts_;
     std::unordered_map<std::string, std::unordered_set<std::string>> user_active_dialogs_;
     PublishAgentFn publish_agent_fn_;
     PublishDialogFn publish_dialog_fn_;
+    PublishUserFn publish_user_fn_;
 };
 
 } // namespace cme::dialog

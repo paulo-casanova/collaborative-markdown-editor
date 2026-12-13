@@ -43,6 +43,7 @@ interface DialogSidecarProps {
   onApplyReplacement?: (orig: string, rep: string, anchor?: any) => Promise<boolean | void> | boolean | void;
   onReviewAction?: (actionType: string, payload: any) => void;
   onJumpToEdit?: (action: any) => void;
+  initialDropdownOpen?: boolean;
 }
 
 export function formatElapsedTime(totalSeconds: number): string {
@@ -63,6 +64,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   onApplyReplacement,
   onReviewAction,
   onJumpToEdit,
+  initialDropdownOpen = false,
 }) => {
   const {
     setDialogSidecarOpen,
@@ -86,6 +88,8 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   const isSending = effectiveStore.isSending;
   const isGenerating = effectiveStore.isGenerating;
   const generatingStartTime = effectiveStore.generatingStartTime;
+  const pendingDialogs = effectiveStore.pendingDialogs || {};
+  const unreadCounts = effectiveStore.unreadCounts || {};
   const agentStatus = effectiveStore.agentStatus;
   const streamingContent = effectiveStore.streamingContent;
   const activeToolActivity = effectiveStore.activeToolActivity;
@@ -112,7 +116,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   const loadAllEarlierMessages = effectiveStore.loadAllEarlierMessages;
 
   const [inputPrompt, setInputPrompt] = useState('');
-  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [dropdownOpen, setDropdownOpen] = useState(initialDropdownOpen);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [editingDialogId, setEditingDialogId] = useState<string | null>(null);
   const [editingTitleText, setEditingTitleText] = useState('');
@@ -570,6 +574,19 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   }, [agentActions, updateAgentActionStatus]);
 
   const currentDialog = dialogs.find((d) => d.id === activeDialogId);
+  const isDialogRunning = useCallback(
+    (dialogId: string) => Boolean(pendingDialogs[dialogId] || (dialogId === activeDialogId && isGenerating)),
+    [pendingDialogs, activeDialogId, isGenerating]
+  );
+  const activeDialogRunning = activeDialogId ? isDialogRunning(activeDialogId) : false;
+  const otherRunningCount = useMemo(
+    () => dialogs.filter((d) => d.id !== activeDialogId && isDialogRunning(d.id)).length,
+    [dialogs, activeDialogId, isDialogRunning]
+  );
+  const otherUnreadCount = useMemo(
+    () => dialogs.filter((d) => d.id !== activeDialogId && (unreadCounts[d.id] || 0) > 0).length,
+    [dialogs, activeDialogId, unreadCounts]
+  );
 
   type TimelineItem =
     | { kind: 'message'; data: (typeof messages)[0]; timestamp: number }
@@ -675,16 +692,51 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
             {/* Dialog Selector Dropdown */}
             <div className="relative flex-1 min-w-0">
               <button
-                onClick={() => setDropdownOpen(!dropdownOpen)}
+                onClick={() => {
+                  const nextOpen = !dropdownOpen;
+                  setDropdownOpen(nextOpen);
+                  if (nextOpen) {
+                    void loadDialogs();
+                  }
+                }}
                 className="w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-cme-border-base bg-cme-bg-base hover:bg-cme-bg-hover text-xs font-medium text-cme-text-base transition-colors truncate"
                 title="Switch Dialog Thread"
                 data-testid="dialog-selector-btn"
               >
-                <div className="flex items-center gap-1.5 truncate">
-                  <MessageSquare className="w-3.5 h-3.5 text-cme-primary shrink-0" />
+                <div className="flex items-center gap-1.5 truncate min-w-0">
+                  {activeDialogRunning ? (
+                    <Loader2
+                      className="w-3.5 h-3.5 text-cme-primary animate-spin shrink-0"
+                      data-testid="dialog-selector-active-running"
+                    />
+                  ) : (
+                    <MessageSquare className="w-3.5 h-3.5 text-cme-primary shrink-0" />
+                  )}
                   <span className="truncate">{currentDialog ? currentDialog.title : 'Select Dialog...'}</span>
                 </div>
-                <ChevronDown className="w-3.5 h-3.5 text-cme-text-muted shrink-0" />
+                <div className="flex items-center gap-1 shrink-0">
+                  {otherRunningCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-cme-primary/15 text-cme-primary text-[10px] font-semibold"
+                      title={`${otherRunningCount} other ${otherRunningCount === 1 ? 'dialog is' : 'dialogs are'} running`}
+                      data-testid="dialog-selector-other-running"
+                    >
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      <span>{otherRunningCount}</span>
+                    </span>
+                  )}
+                  {otherUnreadCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold"
+                      title={`${otherUnreadCount} other ${otherUnreadCount === 1 ? 'dialog has' : 'dialogs have'} new messages`}
+                      data-testid="dialog-selector-other-unread"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      <span>{otherUnreadCount}</span>
+                    </span>
+                  )}
+                  <ChevronDown className="w-3.5 h-3.5 text-cme-text-muted shrink-0" />
+                </div>
               </button>
 
               {/* Dialog List Dropdown Menu */}
@@ -692,12 +744,16 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                 <div
                   className="absolute left-0 top-full mt-1 w-full bg-cme-bg-surface border border-cme-border-base rounded-lg shadow-xl z-50 overflow-hidden py-1 max-h-64 overflow-y-auto"
                   onMouseLeave={() => setDropdownOpen(false)}
+                  data-testid="dialog-selector-menu"
                 >
                   <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-cme-text-muted">
                     Your Dialog Threads
                   </div>
 
-                  {dialogs.map((d) => (
+                  {dialogs.map((d) => {
+                    const isRunning = isDialogRunning(d.id);
+                    const unreadCount = d.id === activeDialogId ? 0 : (unreadCounts[d.id] || 0);
+                    return (
                     <div
                       key={d.id}
                       onClick={async () => {
@@ -708,8 +764,11 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                       className={`flex items-center justify-between px-2.5 py-1.5 text-xs cursor-pointer hover:bg-cme-bg-hover transition-colors ${
                         d.id === activeDialogId
                           ? 'bg-cme-primary/10 text-cme-primary font-medium'
+                          : unreadCount > 0
+                          ? 'text-cme-text-base font-semibold'
                           : 'text-cme-text-base'
                       }`}
+                      data-testid={`dialog-option-${d.id}`}
                     >
                       {editingDialogId === d.id ? (
                         <div
@@ -735,8 +794,43 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                         </div>
                       ) : (
                         <>
-                          <span className="truncate flex-1 mr-2">{d.title}</span>
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1 mr-2">
+                            {isRunning ? (
+                              <span
+                                className="inline-flex items-center shrink-0"
+                                title="Request running"
+                                data-testid={`dialog-running-indicator-${d.id}`}
+                              >
+                                <Loader2 className="w-3 h-3 text-cme-primary animate-spin" />
+                              </span>
+                            ) : unreadCount > 0 ? (
+                              <span
+                                className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                title="New messages since last viewed"
+                                data-testid={`dialog-unread-dot-${d.id}`}
+                              />
+                            ) : null}
+                            <span className="truncate">{d.title}</span>
+                          </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {isRunning && (
+                              <span
+                                className="px-1.5 py-0.5 rounded-full bg-cme-primary/15 text-cme-primary text-[10px] font-medium"
+                                title="Agent request is currently running"
+                                data-testid={`dialog-running-badge-${d.id}`}
+                              >
+                                Running
+                              </span>
+                            )}
+                            {unreadCount > 0 && (
+                              <span
+                                className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold"
+                                title={`${unreadCount} new ${unreadCount === 1 ? 'message' : 'messages'} since last viewed`}
+                                data-testid={`dialog-unread-indicator-${d.id}`}
+                              >
+                                {unreadCount > 1 ? `${unreadCount} new` : 'New'}
+                              </span>
+                            )}
                             <button
                               onClick={(e) => handleStartRename(e, d.id, d.title)}
                               className="p-1 rounded text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-subtle transition-colors"
@@ -760,7 +854,8 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                         </>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
                   <div className="border-t border-cme-border-base mt-1 pt-1">
                     <button
@@ -1194,6 +1289,18 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                   <Clock className="w-2.5 h-2.5 text-cme-primary/70" />
                   {formatElapsedTime(elapsedSeconds)}
                 </span>
+              )}
+              {isGenerating && (
+                <button
+                  type="button"
+                  onClick={() => void stopGeneration()}
+                  className="ml-2 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 rounded border border-rose-500/20 transition-colors flex items-center gap-1 cursor-pointer"
+                  title="Stop request"
+                  data-testid="cancel-streaming-btn"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  Stop
+                </button>
               )}
             </div>
             <div className="max-w-[95%] w-full min-w-0 rounded-xl px-3.5 py-2.5 bg-cme-bg-base border border-cme-border-base text-cme-text-base shadow-sm text-xs leading-relaxed break-words prose prose-xs dark:prose-invert max-w-none">

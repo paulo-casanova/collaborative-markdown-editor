@@ -69,11 +69,21 @@ Result<std::vector<DialogRecord>> DialogService::list_dialogs(const std::string&
         pqxx::work tx(conn_res->get());
         auto rows = tx.exec_params(
             "SELECT d.id, d.user_id, d.title, d.created_at::text, d.updated_at::text, "
-            "       COUNT(m.id) AS message_count "
+            "       COUNT(m.id) AS message_count, "
+            "       lm.id::text AS last_message_id, "
+            "       lm.role AS last_message_role, "
+            "       lm.created_at::text AS last_message_at "
             "FROM dialogs d "
             "LEFT JOIN dialog_messages m ON m.dialog_id = d.id "
+            "LEFT JOIN LATERAL ( "
+            "    SELECT id, role, created_at "
+            "    FROM dialog_messages "
+            "    WHERE dialog_id = d.id "
+            "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
+            "    LIMIT 1 "
+            ") lm ON TRUE "
             "WHERE d.user_id = $1::uuid "
-            "GROUP BY d.id "
+            "GROUP BY d.id, lm.id, lm.role, lm.created_at "
             "ORDER BY d.updated_at DESC;",
             user_id
         );
@@ -87,7 +97,10 @@ Result<std::vector<DialogRecord>> DialogService::list_dialogs(const std::string&
                 .title = row[2].as<std::string>(),
                 .created_at = row[3].as<std::string>(),
                 .updated_at = row[4].as<std::string>(),
-                .message_count = row[5].as<size_t>()
+                .message_count = row[5].as<size_t>(),
+                .last_message_id = row[6].is_null() ? std::nullopt : std::optional<std::string>(row[6].as<std::string>()),
+                .last_message_role = row[7].is_null() ? std::nullopt : std::optional<std::string>(row[7].as<std::string>()),
+                .last_message_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>())
             });
         }
 
@@ -109,11 +122,21 @@ Result<DialogRecord> DialogService::get_dialog(const std::string& user_id, const
         pqxx::work tx(conn_res->get());
         auto rows = tx.exec_params(
             "SELECT d.id, d.user_id, d.title, d.created_at::text, d.updated_at::text, "
-            "       COUNT(m.id) AS message_count "
+            "       COUNT(m.id) AS message_count, "
+            "       lm.id::text AS last_message_id, "
+            "       lm.role AS last_message_role, "
+            "       lm.created_at::text AS last_message_at "
             "FROM dialogs d "
             "LEFT JOIN dialog_messages m ON m.dialog_id = d.id "
+            "LEFT JOIN LATERAL ( "
+            "    SELECT id, role, created_at "
+            "    FROM dialog_messages "
+            "    WHERE dialog_id = d.id "
+            "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
+            "    LIMIT 1 "
+            ") lm ON TRUE "
             "WHERE d.id = $1::uuid AND d.user_id = $2::uuid "
-            "GROUP BY d.id;",
+            "GROUP BY d.id, lm.id, lm.role, lm.created_at;",
             dialog_id, user_id
         );
 
@@ -127,7 +150,10 @@ Result<DialogRecord> DialogService::get_dialog(const std::string& user_id, const
             .title = rows[0][2].as<std::string>(),
             .created_at = rows[0][3].as<std::string>(),
             .updated_at = rows[0][4].as<std::string>(),
-            .message_count = rows[0][5].as<size_t>()
+            .message_count = rows[0][5].as<size_t>(),
+            .last_message_id = rows[0][6].is_null() ? std::nullopt : std::optional<std::string>(rows[0][6].as<std::string>()),
+            .last_message_role = rows[0][7].is_null() ? std::nullopt : std::optional<std::string>(rows[0][7].as<std::string>()),
+            .last_message_at = rows[0][8].is_null() ? std::nullopt : std::optional<std::string>(rows[0][8].as<std::string>())
         };
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] get_dialog failed: " << e.what() << "\n";

@@ -23,6 +23,10 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
       isSending: false,
       isGenerating: false,
       generatingStartTime: null,
+      lastActivityTime: null,
+      pendingDialogs: {},
+      unreadCounts: {},
+      lastSeenByDialog: {},
       agentStatus: {
         online: false,
         agent_name: '',
@@ -1356,5 +1360,413 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
     // Verify there are no React.useMemo calls inside JSX or conditional expressions
     expect(source).not.toMatch(/React\.useMemo/);
     expect(source).not.toMatch(/activeDialogId\s*&&\s*currentDialog\s*&&\s*useMemo/);
+  });
+
+  it('preserves running state, timer, and streaming buffer when switching away and back between dialogs', async () => {
+    const startTs = Date.now() - 12_000;
+    useDialogStore.setState({
+      dialogs: [
+        { id: 'dlg-a', user_id: 'u-1', title: 'Chat A', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+        { id: 'dlg-b', user_id: 'u-1', title: 'Chat B', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+      ],
+      activeDialogId: 'dlg-a',
+      isGenerating: true,
+      generatingStartTime: startTs,
+      lastActivityTime: startTs + 5_000,
+      streamingContent: 'Partial answer...',
+      activeToolActivity: { tool: 'search', status: 'running' },
+      pendingDialogs: {
+        'dlg-a': {
+          startedAt: startTs,
+          lastActivityAt: startTs + 5_000,
+          streamingContent: 'Partial answer...',
+          activeToolActivity: { tool: 'search', status: 'running' },
+        },
+      },
+    });
+
+    const stopSpy = vi.spyOn(dialogApi, 'stopDialogPrompt');
+    vi.spyOn(dialogApi, 'fetchMessages').mockImplementation(async (id: string) => {
+      if (id === 'dlg-a') {
+        return [
+          {
+            id: 'msg-a1',
+            dialog_id: 'dlg-a',
+            user_id: 'u-1',
+            role: 'user',
+            content: 'Still working?',
+            created_at: new Date(startTs).toISOString(),
+          },
+        ];
+      }
+      return [
+        {
+          id: 'msg-b1',
+          dialog_id: 'dlg-b',
+          user_id: 'u-1',
+          role: 'assistant',
+          content: 'Done in B',
+          created_at: '2026-01-01T00:01:00Z',
+        },
+      ];
+    });
+
+    // Switch to Chat B
+    await useDialogStore.getState().selectDialog('dlg-b');
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(useDialogStore.getState().activeDialogId).toBe('dlg-b');
+    expect(useDialogStore.getState().isGenerating).toBe(false);
+    expect(useDialogStore.getState().pendingDialogs['dlg-a']).toBeDefined();
+    expect(useDialogStore.getState().pendingDialogs['dlg-a'].startedAt).toBe(startTs);
+
+    // Switch back to Chat A while it is still running
+    await useDialogStore.getState().selectDialog('dlg-a');
+    expect(useDialogStore.getState().activeDialogId).toBe('dlg-a');
+    expect(useDialogStore.getState().isGenerating).toBe(true);
+    expect(useDialogStore.getState().generatingStartTime).toBe(startTs);
+    expect(useDialogStore.getState().streamingContent).toBe('Partial answer...');
+    expect(useDialogStore.getState().activeToolActivity).toEqual({ tool: 'search', status: 'running' });
+
+    // Clean up polling timer
+    useDialogStore.getState().disconnectDialogWs();
+  });
+
+  it('tracks background dialog_activity as unread and clears unread when selecting that dialog', async () => {
+    const mockSockets: any[] = [];
+    const origWindow = (globalThis as any).window;
+    const origWS = (globalThis as any).WebSocket;
+
+    class FakeWS {
+      static OPEN = 1;
+      static CLOSED = 3;
+      static CLOSING = 2;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onerror: ((e: any) => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(public url: string) {
+        mockSockets.push(this);
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+
+    (globalThis as any).window = {
+      location: { protocol: 'http:', host: 'localhost:8080' },
+    };
+    (globalThis as any).WebSocket = FakeWS;
+
+    try {
+      vi.spyOn(dialogApi, 'fetchMessages').mockResolvedValue([
+        {
+          id: 'msg-b-reply',
+          dialog_id: 'dlg-b',
+          user_id: 'u-1',
+          role: 'assistant',
+          content: 'Finished response in B',
+          created_at: '2026-01-01T00:05:00Z',
+        },
+      ]);
+
+      useDialogStore.setState({
+        dialogs: [
+          { id: 'dlg-a', user_id: 'u-1', title: 'Chat A', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+          { id: 'dlg-b', user_id: 'u-1', title: 'Chat B', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', is_generating: true },
+        ],
+        activeDialogId: 'dlg-a',
+        pendingDialogs: {
+          'dlg-b': {
+            startedAt: Date.now() - 5_000,
+            lastActivityAt: Date.now() - 5_000,
+            streamingContent: '',
+            activeToolActivity: null,
+          },
+        },
+        lastSeenByDialog: {
+          'dlg-b': { messageId: 'msg-b-user', timestamp: new Date('2026-01-01T00:04:00Z').getTime() },
+        },
+      });
+
+      useDialogStore.getState().connectDialogWs('dlg-a');
+      expect(mockSockets).toHaveLength(1);
+
+      // Server sends connected snapshot confirming dlg-b is running
+      mockSockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: 'connected',
+          dialog_id: 'dlg-a',
+          is_generating: false,
+          pending_dialogs: {
+            'dlg-b': { started_at: 1700000000000, last_activity_at: 1700000001000 },
+          },
+        }),
+      });
+      expect(useDialogStore.getState().pendingDialogs['dlg-b']?.startedAt).toBe(1700000000000);
+
+      // Background prompt finishes on dlg-b while user is still viewing dlg-a
+      mockSockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: 'dialog_activity',
+          dialog_id: 'dlg-b',
+          event: 'prompt_complete',
+          is_generating: false,
+          last_message_id: 'msg-b-reply',
+          last_message_role: 'assistant',
+          last_message_at: '2026-01-01T00:05:00Z',
+        }),
+      });
+
+      expect(useDialogStore.getState().pendingDialogs['dlg-b']).toBeUndefined();
+      expect(useDialogStore.getState().unreadCounts['dlg-b']).toBe(1);
+
+      // Switching to dlg-b clears its unread indicator
+      await useDialogStore.getState().selectDialog('dlg-b');
+      expect(useDialogStore.getState().unreadCounts['dlg-b']).toBeUndefined();
+      expect(useDialogStore.getState().lastSeenByDialog['dlg-b']?.messageId).toBe('msg-b-reply');
+    } finally {
+      useDialogStore.getState().disconnectDialogWs();
+      (globalThis as any).window = origWindow;
+      (globalThis as any).WebSocket = origWS;
+    }
+  });
+
+  it('hydrates running and unread indicators from loadDialogs without falsely flagging baseline history', async () => {
+    const startTs = Date.now() - 8_000;
+    useDialogStore.setState({
+      activeDialogId: 'dlg-active',
+      lastSeenByDialog: {
+        'dlg-updated': {
+          messageId: 'msg-old',
+          timestamp: new Date('2026-01-01T00:01:00Z').getTime(),
+          messageCount: 1,
+        },
+      },
+    });
+
+    vi.spyOn(dialogApi, 'fetchDialogs').mockResolvedValue([
+      {
+        id: 'dlg-active',
+        user_id: 'u-1',
+        title: 'Active',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:02:00Z',
+        message_count: 2,
+        last_message_id: 'msg-a2',
+        last_message_at: '2026-01-01T00:02:00Z',
+        is_generating: false,
+      },
+      {
+        id: 'dlg-updated',
+        user_id: 'u-1',
+        title: 'Has New Reply',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:05:00Z',
+        message_count: 2,
+        last_message_id: 'msg-new',
+        last_message_role: 'assistant',
+        last_message_at: '2026-01-01T00:05:00Z',
+        is_generating: false,
+      },
+      {
+        id: 'dlg-running',
+        user_id: 'u-1',
+        title: 'Still Running',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:06:00Z',
+        message_count: 1,
+        last_message_id: 'msg-r1',
+        last_message_role: 'user',
+        last_message_at: '2026-01-01T00:06:00Z',
+        is_generating: true,
+        generating_started_at: startTs,
+      },
+    ]);
+
+    await useDialogStore.getState().loadDialogs();
+
+    const state = useDialogStore.getState();
+    expect(state.unreadCounts['dlg-updated']).toBe(1);
+    expect(state.unreadCounts['dlg-active']).toBeUndefined();
+    // Newly discovered dialog without prior lastSeen is baselined rather than falsely marked unread
+    expect(state.unreadCounts['dlg-running']).toBeUndefined();
+    expect(state.pendingDialogs['dlg-running']?.startedAt).toBe(startTs);
+  });
+
+  it('renders running and unread indicators in DialogSidecar selector button and dropdown list', () => {
+    const startTs = Date.now() - 4_000;
+    useDialogStore.setState({
+      activeDialogId: 'dlg-1',
+      dialogs: [
+        { id: 'dlg-1', user_id: 'u-1', title: 'Current Chat', created_at: '', updated_at: '' },
+        { id: 'dlg-2', user_id: 'u-1', title: 'Background Running', created_at: '', updated_at: '', is_generating: true },
+        { id: 'dlg-3', user_id: 'u-1', title: 'Unread Reply', created_at: '', updated_at: '' },
+      ],
+      pendingDialogs: {
+        'dlg-2': {
+          startedAt: startTs,
+          lastActivityAt: startTs,
+          streamingContent: '',
+          activeToolActivity: null,
+        },
+      },
+      unreadCounts: {
+        'dlg-3': 2,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(DialogSidecar, { initialDropdownOpen: true })
+    );
+
+    // Closed-button summary badges for background running + unread dialogs
+    expect(html).toContain('data-testid="dialog-selector-other-running"');
+    expect(html).toContain('data-testid="dialog-selector-other-unread"');
+
+    // Per-dialog badges inside dropdown menu
+    expect(html).toContain('data-testid="dialog-running-indicator-dlg-2"');
+    expect(html).toContain('data-testid="dialog-running-badge-dlg-2"');
+    expect(html).toContain('Running');
+    expect(html).toContain('data-testid="dialog-unread-dot-dlg-3"');
+    expect(html).toContain('data-testid="dialog-unread-indicator-dlg-3"');
+    expect(html).toContain('2 new');
+  });
+
+  it('shows multiple simultaneously running requests in the combo box and summary badge', () => {
+    const now = Date.now();
+    useDialogStore.setState({
+      activeDialogId: 'dlg-1',
+      isGenerating: true,
+      generatingStartTime: now - 15_000,
+      dialogs: [
+        { id: 'dlg-1', user_id: 'u-1', title: 'Active Running Chat', created_at: '', updated_at: '', is_generating: true },
+        { id: 'dlg-2', user_id: 'u-1', title: 'Second Running Chat', created_at: '', updated_at: '', is_generating: true },
+        { id: 'dlg-3', user_id: 'u-1', title: 'Third Running Chat', created_at: '', updated_at: '', is_generating: true },
+        { id: 'dlg-4', user_id: 'u-1', title: 'Idle Unread Chat', created_at: '', updated_at: '', is_generating: false },
+      ],
+      pendingDialogs: {
+        'dlg-1': { startedAt: now - 15_000, lastActivityAt: now - 10_000, streamingContent: '', activeToolActivity: null },
+        'dlg-2': { startedAt: now - 8_000, lastActivityAt: now - 8_000, streamingContent: '', activeToolActivity: null },
+        'dlg-3': { startedAt: now - 3_000, lastActivityAt: now - 3_000, streamingContent: '', activeToolActivity: null },
+      },
+      unreadCounts: {
+        'dlg-4': 1,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(DialogSidecar, { initialDropdownOpen: true })
+    );
+
+    // Closed combo box button shows active spinner + "2" other running + "1" unread
+    expect(html).toContain('data-testid="dialog-selector-active-running"');
+    expect(html).toMatch(/data-testid="dialog-selector-other-running"[^>]*>.*<span>2<\/span>/);
+    expect(html).toMatch(/data-testid="dialog-selector-other-unread"[^>]*>.*<span>1<\/span>/);
+
+    // All three running dialogs show running indicators & badges in the dropdown
+    expect(html).toContain('data-testid="dialog-running-indicator-dlg-1"');
+    expect(html).toContain('data-testid="dialog-running-badge-dlg-1"');
+    expect(html).toContain('data-testid="dialog-running-indicator-dlg-2"');
+    expect(html).toContain('data-testid="dialog-running-badge-dlg-2"');
+    expect(html).toContain('data-testid="dialog-running-indicator-dlg-3"');
+    expect(html).toContain('data-testid="dialog-running-badge-dlg-3"');
+
+    // Non-running dialog does not show a running indicator, only its unread indicator
+    expect(html).not.toContain('data-testid="dialog-running-indicator-dlg-4"');
+    expect(html).toContain('data-testid="dialog-unread-indicator-dlg-4"');
+  });
+
+  it('allows switching away from a running chat, coming back to see timer & Stop button, and canceling only that chat', async () => {
+    const startA = Date.now() - 25_000;
+    const startC = Date.now() - 10_000;
+
+    useDialogStore.setState({
+      dialogs: [
+        { id: 'dlg-a', user_id: 'u-1', title: 'Chat A', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', is_generating: true },
+        { id: 'dlg-b', user_id: 'u-1', title: 'Chat B', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', is_generating: false },
+        { id: 'dlg-c', user_id: 'u-1', title: 'Chat C', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', is_generating: true },
+      ],
+      activeDialogId: 'dlg-a',
+      isGenerating: true,
+      generatingStartTime: startA,
+      lastActivityTime: startA,
+      streamingContent: '',
+      pendingDialogs: {
+        'dlg-a': { startedAt: startA, lastActivityAt: startA, streamingContent: '', activeToolActivity: null },
+        'dlg-c': { startedAt: startC, lastActivityAt: startC, streamingContent: '', activeToolActivity: null },
+      },
+      agentStatus: {
+        online: true,
+        agent_name: 'LocalAgent',
+        connected_at: new Date().toISOString(),
+        capabilities: [],
+      },
+    });
+
+    const stopSpy = vi.spyOn(dialogApi, 'stopDialogPrompt').mockResolvedValue();
+    vi.spyOn(dialogApi, 'fetchMessages').mockImplementation(async (id: string) => {
+      if (id === 'dlg-a') {
+        return [
+          {
+            id: 'msg-a-user',
+            dialog_id: 'dlg-a',
+            user_id: 'u-1',
+            role: 'user',
+            content: 'Long running task in A',
+            created_at: new Date(startA).toISOString(),
+          },
+        ];
+      }
+      return [
+        {
+          id: 'msg-b-done',
+          dialog_id: 'dlg-b',
+          user_id: 'u-1',
+          role: 'assistant',
+          content: 'Idle chat B',
+          created_at: '2026-01-01T00:00:10Z',
+        },
+      ];
+    });
+
+    // 1. Switch from running Chat A to idle Chat B
+    await useDialogStore.getState().selectDialog('dlg-b');
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(useDialogStore.getState().isGenerating).toBe(false);
+    expect(useDialogStore.getState().pendingDialogs['dlg-a']).toBeDefined();
+    expect(useDialogStore.getState().pendingDialogs['dlg-c']).toBeDefined();
+
+    const htmlInB = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlInB).not.toContain('data-testid="agent-waiting-state"');
+    expect(htmlInB).not.toContain('data-testid="stop-prompt-btn"');
+    expect(htmlInB).toMatch(/data-testid="dialog-selector-other-running"[^>]*>.*<span>2<\/span>/);
+
+    // 2. Switch back to Chat A — waiting timer and Stop buttons must reappear
+    await useDialogStore.getState().selectDialog('dlg-a');
+    expect(useDialogStore.getState().isGenerating).toBe(true);
+    expect(useDialogStore.getState().generatingStartTime).toBe(startA);
+
+    const htmlBackInA = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlBackInA).toContain('data-testid="agent-waiting-state"');
+    expect(htmlBackInA).toContain('data-testid="cancel-waiting-btn"');
+    expect(htmlBackInA).toContain('data-testid="stop-prompt-btn"');
+
+    // 3. Cancel the running request in Chat A
+    await useDialogStore.getState().stopGeneration();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(stopSpy).toHaveBeenCalledWith('dlg-a');
+    expect(useDialogStore.getState().isGenerating).toBe(false);
+    expect(useDialogStore.getState().pendingDialogs['dlg-a']).toBeUndefined();
+    // Chat C must still remain running untouched
+    expect(useDialogStore.getState().pendingDialogs['dlg-c']?.startedAt).toBe(startC);
+
+    const htmlAfterStop = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlAfterStop).not.toContain('data-testid="agent-waiting-state"');
+    expect(htmlAfterStop).not.toContain('data-testid="stop-prompt-btn"');
+    expect(htmlAfterStop).toContain('data-testid="send-prompt-btn"');
+    // Only Chat C remains running in the background now
+    expect(htmlAfterStop).toMatch(/data-testid="dialog-selector-other-running"[^>]*>.*<span>1<\/span>/);
+
+    useDialogStore.getState().disconnectDialogWs();
   });
 });

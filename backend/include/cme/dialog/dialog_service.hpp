@@ -27,6 +27,9 @@ struct DialogRecord {
     std::string created_at;
     std::string updated_at;
     size_t message_count{0};
+    std::optional<std::string> last_message_id;
+    std::optional<std::string> last_message_role;
+    std::optional<std::string> last_message_at;
 
     [[nodiscard]] nlohmann::json to_json() const {
         return {
@@ -35,7 +38,10 @@ struct DialogRecord {
             {"title", title},
             {"created_at", created_at},
             {"updated_at", updated_at},
-            {"message_count", message_count}
+            {"message_count", message_count},
+            {"last_message_id", last_message_id.has_value() ? nlohmann::json(*last_message_id) : nlohmann::json(nullptr)},
+            {"last_message_role", last_message_role.has_value() ? nlohmann::json(*last_message_role) : nlohmann::json(nullptr)},
+            {"last_message_at", last_message_at.has_value() ? nlohmann::json(*last_message_at) : nlohmann::json(nullptr)}
         };
     }
 };

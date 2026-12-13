@@ -145,7 +145,7 @@ async def main():
             assert msg_data["agent_dispatched"] is True
             print(f"  - Message created: id = {msg_data['id']}, agent_dispatched = True")
 
-            # Step 6: Browser receives user_message broadcast
+            # Step 6: Browser receives user_message broadcast and user-scoped dialog_status
             print("\n[STEP 6] Verifying browser receives user_message broadcast...")
             user_bcast_raw = await asyncio.wait_for(browser_ws.recv(), timeout=3.0)
             user_bcast = json.loads(user_bcast_raw)
@@ -153,6 +153,14 @@ async def main():
             assert user_bcast.get("type") == "user_message"
             assert user_bcast.get("dialog_id") == dialog_id
             assert user_bcast["message"]["content"] == prompt_content
+
+            status_bcast_raw = await asyncio.wait_for(browser_ws.recv(), timeout=3.0)
+            status_bcast = json.loads(status_bcast_raw)
+            print(f"  - Browser received dialog_status event: is_generating={status_bcast.get('is_generating')}")
+            assert status_bcast.get("type") == "dialog_status"
+            assert status_bcast.get("dialog_id") == dialog_id
+            assert status_bcast.get("is_generating") is True
+            assert status_bcast.get("generating_started_at") is not None
 
             # Step 7: Agent receives prompt_request
             print("\n[STEP 7] Verifying agent receives prompt_request...")
@@ -182,6 +190,19 @@ async def main():
                 "tool": "git_grep",
                 "status": "executing"
             }))
+            # Verify mid-stream reconnect restores is_generating, streaming_content, and active_tool_activity
+            await asyncio.sleep(0.05)
+            async with websockets.connect(dialog_ws_url) as reconnect_ws:
+                reconn_raw = await asyncio.wait_for(reconnect_ws.recv(), timeout=3.0)
+                reconn_data = json.loads(reconn_raw)
+                assert reconn_data.get("type") == "connected"
+                assert reconn_data.get("is_generating") is True
+                assert reconn_data.get("generating_started_at") is not None
+                assert reconn_data.get("streaming_content") == "Certainly! Here is the summary."
+                assert reconn_data.get("active_tool_activity", {}).get("tool") == "git_grep"
+                assert dialog_id in reconn_data.get("pending_dialogs", {})
+                print("  - Mid-stream reconnect restored running state, buffered stream, and tool activity.")
+
             await agent_ws.send(json.dumps({
                 "type": "diff_proposal",
                 "dialog_id": dialog_id,
@@ -221,7 +242,15 @@ async def main():
             frame5 = json.loads(await asyncio.wait_for(browser_ws.recv(), timeout=3.0))
             assert frame5.get("type") == "prompt_complete"
             assert frame5.get("content") == "Certainly! Here is the summary."
-            print("  - All 6 frames received by browser client with exact payload matches.")
+
+            frame6 = json.loads(await asyncio.wait_for(browser_ws.recv(), timeout=3.0))
+            assert frame6.get("type") == "dialog_activity"
+            assert frame6.get("dialog_id") == dialog_id
+            assert frame6.get("event") == "prompt_complete"
+            assert frame6.get("is_generating") is False
+            assert frame6.get("last_message_id") is not None
+            assert frame6.get("last_message_role") == "assistant"
+            print("  - All streamed frames and user-scoped dialog_activity verified.")
 
             # Step 10: Verify assistant message was saved to database
             print("\n[STEP 10] Verifying assistant message was persisted in database...")
@@ -243,6 +272,95 @@ async def main():
             pong = json.loads(pong_raw)
             assert pong.get("type") == "pong"
             print("  - Ping/pong heartbeat verified.")
+
+        # Step 11b: Multi-dialog concurrent running, switch back, and cancel one while other continues
+        print("\n[STEP 11b] Testing multiple concurrent running dialogs, switch-back, and cancel...")
+        status_code, dlg2_data = http_post(
+            f"{base_url}/api/v1/dialogs",
+            {"title": "Second Concurrent Chat"},
+            token=session_token
+        )
+        assert status_code == 201
+        dialog2_id = dlg2_data["id"]
+
+        # Start prompts on both dialog_id and dialog2_id concurrently
+        s1, _ = http_post(
+            f"{base_url}/api/v1/dialogs/{dialog_id}/messages",
+            {"role": "user", "content": "Long task in dialog 1"},
+            token=session_token
+        )
+        assert s1 == 201
+        req1 = json.loads(await asyncio.wait_for(agent_ws.recv(), timeout=3.0))
+        assert req1.get("type") == "prompt_request" and req1.get("dialog_id") == dialog_id
+
+        s2, _ = http_post(
+            f"{base_url}/api/v1/dialogs/{dialog2_id}/messages",
+            {"role": "user", "content": "Long task in dialog 2"},
+            token=session_token
+        )
+        assert s2 == 201
+        req2 = json.loads(await asyncio.wait_for(agent_ws.recv(), timeout=3.0))
+        assert req2.get("type") == "prompt_request" and req2.get("dialog_id") == dialog2_id
+
+        # Verify GET /api/v1/dialogs reports BOTH dialogs as is_generating = True
+        list_code, list_data = http_get(f"{base_url}/api/v1/dialogs", token=session_token)
+        assert list_code == 200
+        by_id = {d["id"]: d for d in list_data}
+        assert by_id[dialog_id]["is_generating"] is True
+        assert by_id[dialog_id]["generating_started_at"] is not None
+        assert by_id[dialog2_id]["is_generating"] is True
+        assert by_id[dialog2_id]["generating_started_at"] is not None
+
+        # Simulate switching to dialog 2, then switching back to dialog 1 and canceling dialog 1
+        dialog2_ws_url = f"{ws_base}/ws/dialog/{dialog2_id}?token={session_token}"
+        async with websockets.connect(dialog2_ws_url) as ws2:
+            c2 = json.loads(await asyncio.wait_for(ws2.recv(), timeout=3.0))
+            assert c2.get("type") == "connected"
+            assert c2.get("is_generating") is True
+            assert dialog_id in c2.get("pending_dialogs", {})
+            assert dialog2_id in c2.get("pending_dialogs", {})
+
+        async with websockets.connect(dialog_ws_url) as ws1:
+            c1 = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+            assert c1.get("type") == "connected"
+            assert c1.get("is_generating") is True
+            assert dialog_id in c1.get("pending_dialogs", {})
+            assert dialog2_id in c1.get("pending_dialogs", {})
+
+            # Cancel dialog 1 via WS stop_prompt after switching back
+            await ws1.send(json.dumps({"type": "stop_prompt", "dialog_id": dialog_id}))
+            stop_agent_frame = json.loads(await asyncio.wait_for(agent_ws.recv(), timeout=3.0))
+            assert stop_agent_frame.get("type") == "stop_prompt"
+            assert stop_agent_frame.get("dialog_id") == dialog_id
+
+            # Drain prompt_stopped + dialog_activity for dialog 1
+            seen_types = set()
+            for _ in range(2):
+                ev = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+                seen_types.add(ev.get("type"))
+            assert "prompt_stopped" in seen_types and "dialog_activity" in seen_types
+
+            # Verify dialog 1 is stopped while dialog 2 is STILL running
+            list_code2, list_data2 = http_get(f"{base_url}/api/v1/dialogs", token=session_token)
+            assert list_code2 == 200
+            by_id2 = {d["id"]: d for d in list_data2}
+            assert by_id2[dialog_id]["is_generating"] is False
+            assert by_id2[dialog2_id]["is_generating"] is True
+
+            # Now dialog 2 completes in the background while user is viewing dialog 1 -> ws1 gets dialog_activity
+            await agent_ws.send(json.dumps({
+                "type": "prompt_complete",
+                "dialog_id": dialog2_id,
+                "content": "Dialog 2 background answer"
+            }))
+            bg_ev = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+            assert bg_ev.get("type") == "dialog_activity"
+            assert bg_ev.get("dialog_id") == dialog2_id
+            assert bg_ev.get("event") == "prompt_complete"
+            assert bg_ev.get("is_generating") is False
+            assert bg_ev.get("last_message_id") is not None
+            assert bg_ev.get("last_message_role") == "assistant"
+            print("  - Multi-dialog running, switch-back cancel, and background completion notification verified.")
 
     # Step 12: Verify Agent status returns to offline after socket close
     print("\n[STEP 12] Verifying agent offline status after disconnect...")

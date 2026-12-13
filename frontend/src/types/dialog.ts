@@ -8,6 +8,12 @@ export interface Dialog {
   title: string;
   created_at: string;
   updated_at: string;
+  message_count?: number;
+  last_message_id?: string | null;
+  last_message_role?: string | null;
+  last_message_at?: string | null;
+  is_generating?: boolean;
+  generating_started_at?: number | null;
 }
 
 export interface ContextSnapshot {
@@ -30,6 +36,7 @@ export interface DialogMessage {
   context_snapshot?: ContextSnapshot;
   created_at: string;
   agent_dispatched?: boolean;
+  generating_started_at?: number | null;
 }
 
 export interface AgentStatus {

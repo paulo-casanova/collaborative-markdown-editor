@@ -512,6 +512,16 @@ Result<void> Server::start() {
         });
     });
 
+    agent_manager_->set_publish_to_user_fn([this](const std::string& user_id, const std::string& message) {
+        if (!uws_app_ || !uws_loop_) return;
+        auto* loop = static_cast<uWS::Loop*>(uws_loop_);
+        auto* app = static_cast<uWS::App*>(uws_app_);
+        std::string topic = "user:" + user_id;
+        loop->defer([app, topic = std::move(topic), msg = message]() {
+            app->publish(topic, msg, uWS::OpCode::TEXT);
+        });
+    });
+
     // CORS Preflight handler
     app.options("/*", [this](auto *res, auto *req) {
         std::string origin = std::string(req->getHeader("origin"));
@@ -5628,9 +5638,22 @@ Result<void> Server::start() {
             send_json(res, "500 Internal Server Error", {{"error", "Failed to list dialogs"}});
             return;
         }
+        std::unordered_map<std::string, dialog::ActivePromptInfo> pending_map;
+        if (agent_manager_) {
+            pending_map = agent_manager_->get_user_pending_prompts(user->user_id);
+        }
         nlohmann::json out = nlohmann::json::array();
         for (const auto& d : list_res.value()) {
-            out.push_back(d.to_json());
+            auto j = d.to_json();
+            auto pit = pending_map.find(d.id);
+            if (pit != pending_map.end()) {
+                j["is_generating"] = true;
+                j["generating_started_at"] = pit->second.started_at_ms;
+            } else {
+                j["is_generating"] = false;
+                j["generating_started_at"] = nullptr;
+            }
+            out.push_back(std::move(j));
         }
         send_json(res, "200 OK", out);
     };
@@ -5687,7 +5710,18 @@ Result<void> Server::start() {
             }
             return;
         }
-        send_json(res, "200 OK", get_res.value().to_json());
+        auto out_json = get_res.value().to_json();
+        if (agent_manager_) {
+            auto pending_info = agent_manager_->get_pending_prompt_info(dialog_id);
+            if (pending_info.has_value()) {
+                out_json["is_generating"] = true;
+                out_json["generating_started_at"] = pending_info->started_at_ms;
+            } else {
+                out_json["is_generating"] = false;
+                out_json["generating_started_at"] = nullptr;
+            }
+        }
+        send_json(res, "200 OK", out_json);
     });
 
     app.patch("/api/v1/dialogs/:id", [this, get_auth_context, check_barrier](auto *res, auto *req) {
@@ -5830,8 +5864,9 @@ Result<void> Server::start() {
             }
 
             bool agent_online = agent_manager_ && agent_manager_->is_agent_online(user.user_id);
+            int64_t started_at_ms = 0;
             if (role == "user" && agent_online) {
-                agent_manager_->track_prompt_started(user.user_id, dialog_id);
+                started_at_ms = agent_manager_->track_prompt_started(user.user_id, dialog_id);
                 auto hist_res = dialog_service_->list_messages(user.user_id, dialog_id, 21);
                 nlohmann::json hist_arr = nlohmann::json::array();
                 if (hist_res.has_value()) {
@@ -5856,6 +5891,9 @@ Result<void> Server::start() {
 
             auto out = add_res.value().to_json();
             out["agent_dispatched"] = agent_online;
+            if (started_at_ms > 0) {
+                out["generating_started_at"] = started_at_ms;
+            }
             if (agent_manager_) {
                 nlohmann::json user_event = {
                     {"type", "user_message"},
@@ -5863,6 +5901,17 @@ Result<void> Server::start() {
                     {"message", out}
                 };
                 agent_manager_->send_to_dialog(dialog_id, user_event.dump());
+
+                nlohmann::json status_evt = {
+                    {"type", "dialog_status"},
+                    {"dialog_id", dialog_id},
+                    {"is_generating", role == "user" && agent_online},
+                    {"generating_started_at", started_at_ms > 0 ? nlohmann::json(started_at_ms) : nlohmann::json(nullptr)},
+                    {"last_message_id", add_res.value().id},
+                    {"last_message_role", role},
+                    {"last_message_at", add_res.value().created_at}
+                };
+                agent_manager_->send_to_user(user.user_id, status_evt.dump());
             }
             send_json(res, "201 Created", out);
         });
@@ -6020,6 +6069,14 @@ Result<void> Server::start() {
                     {"dialog_id", dialog_id}
                 };
                 agent_manager_->send_to_dialog(dialog_id, stop_evt.dump());
+
+                nlohmann::json activity_evt = {
+                    {"type", "dialog_activity"},
+                    {"dialog_id", dialog_id},
+                    {"event", "prompt_stopped"},
+                    {"is_generating", false}
+                };
+                agent_manager_->send_to_user(user.user_id, activity_evt.dump());
             }
 
             send_json(res, "200 OK", {
@@ -6855,6 +6912,15 @@ Result<void> Server::start() {
                     } else if (type == "token_stream" || type == "tool_activity" || type == "diff_proposal" || type == "agent_action") {
                         std::string dialog_id = j.value("dialog_id", "");
                         if (!dialog_id.empty() && agent_manager_) {
+                            if (type == "token_stream") {
+                                agent_manager_->append_streaming_delta(dialog_id, j.value("delta", ""));
+                            } else if (type == "tool_activity") {
+                                agent_manager_->update_tool_activity(
+                                    dialog_id,
+                                    j.value("tool", "local_tool"),
+                                    j.value("status", "running")
+                                );
+                            }
                             agent_manager_->send_to_dialog(dialog_id, std::string(message));
                         }
                     } else if (type == "prompt_complete") {
@@ -6865,20 +6931,41 @@ Result<void> Server::start() {
                         std::string content = j.value("content", "");
                         nlohmann::json ctx = j.value("context_snapshot", nlohmann::json::object());
                         nlohmann::json complete_event = j;
+                        std::string saved_msg_id;
+                        std::string saved_msg_at;
                         if (!dialog_id.empty() && !content.empty() && dialog_service_) {
                             auto add_res = dialog_service_->add_message(data->user_id, dialog_id, "assistant", content, ctx);
                             if (add_res.has_value()) {
                                 complete_event["message"] = add_res.value().to_json();
+                                saved_msg_id = add_res.value().id;
+                                saved_msg_at = add_res.value().created_at;
                             }
                         }
                         if (!dialog_id.empty() && agent_manager_) {
                             agent_manager_->send_to_dialog(dialog_id, complete_event.dump());
+                            nlohmann::json activity_evt = {
+                                {"type", "dialog_activity"},
+                                {"dialog_id", dialog_id},
+                                {"event", "prompt_complete"},
+                                {"is_generating", false},
+                                {"last_message_id", saved_msg_id.empty() ? nlohmann::json(nullptr) : nlohmann::json(saved_msg_id)},
+                                {"last_message_role", saved_msg_id.empty() ? nlohmann::json(nullptr) : nlohmann::json("assistant")},
+                                {"last_message_at", saved_msg_at.empty() ? nlohmann::json(nullptr) : nlohmann::json(saved_msg_at)}
+                            };
+                            agent_manager_->send_to_user(data->user_id, activity_evt.dump());
                         }
                     } else if (type == "prompt_stopped" || type == "prompt_failed") {
                         std::string dialog_id = j.value("dialog_id", "");
                         if (!dialog_id.empty() && agent_manager_) {
                             agent_manager_->track_prompt_completed(dialog_id);
                             agent_manager_->send_to_dialog(dialog_id, std::string(message));
+                            nlohmann::json activity_evt = {
+                                {"type", "dialog_activity"},
+                                {"dialog_id", dialog_id},
+                                {"event", type},
+                                {"is_generating", false}
+                            };
+                            agent_manager_->send_to_user(data->user_id, activity_evt.dump());
                         }
                     }
                 } catch (const std::exception& e) {
@@ -6911,14 +6998,28 @@ Result<void> Server::start() {
                     {"dialog_id", dlg_id},
                     {"error", "Agent disconnected while generating response"}
                 };
+                std::string saved_err_id;
+                std::string saved_err_at;
                 if (dialog_service_) {
                     auto add_res = dialog_service_->add_message(data->user_id, dlg_id, "assistant", err_text, nlohmann::json::object());
                     if (add_res.has_value()) {
                         fail_evt["message"] = add_res.value().to_json();
+                        saved_err_id = add_res.value().id;
+                        saved_err_at = add_res.value().created_at;
                     }
                 }
                 if (agent_manager_) {
                     agent_manager_->send_to_dialog(dlg_id, fail_evt.dump());
+                    nlohmann::json activity_evt = {
+                        {"type", "dialog_activity"},
+                        {"dialog_id", dlg_id},
+                        {"event", "prompt_failed"},
+                        {"is_generating", false},
+                        {"last_message_id", saved_err_id.empty() ? nlohmann::json(nullptr) : nlohmann::json(saved_err_id)},
+                        {"last_message_role", saved_err_id.empty() ? nlohmann::json(nullptr) : nlohmann::json("assistant")},
+                        {"last_message_at", saved_err_at.empty() ? nlohmann::json(nullptr) : nlohmann::json(saved_err_at)}
+                    };
+                    agent_manager_->send_to_user(data->user_id, activity_evt.dump());
                 }
             }
         }
@@ -6998,15 +7099,46 @@ Result<void> Server::start() {
                 .topic = "dialog:" + dialog_id
             }, sec_key, sec_proto, sec_ext, context);
         },
-        .open = [](auto *ws) {
+        .open = [this](auto *ws) {
             auto *data = ws->getUserData();
             if (!data) return;
             ws->subscribe(data->topic);
             ws->subscribe("user:" + data->user_id);
             nlohmann::json conn = {
                 {"type", "connected"},
-                {"dialog_id", data->dialog_id}
+                {"dialog_id", data->dialog_id},
+                {"is_generating", false},
+                {"generating_started_at", nullptr},
+                {"last_activity_at", nullptr},
+                {"streaming_content", ""},
+                {"active_tool_activity", nullptr},
+                {"pending_dialogs", nlohmann::json::object()}
             };
+            if (agent_manager_) {
+                auto all_pending = agent_manager_->get_user_pending_prompts(data->user_id);
+                nlohmann::json pending_obj = nlohmann::json::object();
+                for (const auto& [dlg_id, info] : all_pending) {
+                    pending_obj[dlg_id] = {
+                        {"started_at", info.started_at_ms},
+                        {"last_activity_at", info.last_activity_ms}
+                    };
+                }
+                conn["pending_dialogs"] = std::move(pending_obj);
+
+                auto it = all_pending.find(data->dialog_id);
+                if (it != all_pending.end()) {
+                    conn["is_generating"] = true;
+                    conn["generating_started_at"] = it->second.started_at_ms;
+                    conn["last_activity_at"] = it->second.last_activity_ms;
+                    conn["streaming_content"] = it->second.streaming_content;
+                    if (!it->second.active_tool.empty()) {
+                        conn["active_tool_activity"] = {
+                            {"tool", it->second.active_tool},
+                            {"status", it->second.active_tool_status}
+                        };
+                    }
+                }
+            }
             ws->send(conn.dump(), uWS::OpCode::TEXT);
         },
         .message = [this](auto *ws, std::string_view message, uWS::OpCode opCode) {
@@ -7033,6 +7165,14 @@ Result<void> Server::start() {
                                 {"dialog_id", data->dialog_id}
                             };
                             agent_manager_->send_to_dialog(data->dialog_id, stop_evt.dump());
+
+                            nlohmann::json activity_evt = {
+                                {"type", "dialog_activity"},
+                                {"dialog_id", data->dialog_id},
+                                {"event", "prompt_stopped"},
+                                {"is_generating", false}
+                            };
+                            agent_manager_->send_to_user(data->user_id, activity_evt.dump());
                         }
                     }
                 } catch (...) {}
