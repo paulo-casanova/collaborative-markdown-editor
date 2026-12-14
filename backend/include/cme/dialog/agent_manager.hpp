@@ -42,6 +42,19 @@ struct ActivePromptInfo {
 };
 
 /**
+ * @struct QueuedDialogEvent
+ * @brief Unacknowledged agent_action or diff_proposal queued for a dialog thread.
+ */
+struct QueuedDialogEvent {
+    std::string id;
+    std::string type;
+    std::string dialog_id;
+    std::string user_id;
+    nlohmann::json event;
+    int64_t created_at_ms{0};
+};
+
+/**
  * @class AgentManager
  * @brief Coordinates active agent sessions, presence tracking, and outbound request routing.
  */
@@ -156,11 +169,42 @@ public:
      */
     std::vector<std::string> get_and_clear_pending_dialogs(const std::string& user_id);
 
+    /**
+     * @brief Enqueues an agent_action or diff_proposal event for a dialog, assigning a stable id and timestamp.
+     * @return Enriched event JSON payload.
+     */
+    nlohmann::json enqueue_dialog_event(
+        const std::string& user_id,
+        const std::string& dialog_id,
+        nlohmann::json event
+    );
+
+    /**
+     * @brief Returns all unacknowledged queued events for a dialog in chronological order.
+     */
+    [[nodiscard]] std::vector<nlohmann::json> get_queued_dialog_events(const std::string& dialog_id) const;
+
+    /**
+     * @brief Acknowledges and removes a queued dialog event if owned by user_id.
+     */
+    bool ack_dialog_event(
+        const std::string& user_id,
+        const std::string& dialog_id,
+        const std::string& event_id
+    );
+
+    /**
+     * @brief Clears all queued events for a dialog (e.g. on delete or truncate).
+     */
+    void clear_dialog_events(const std::string& dialog_id);
+
 private:
     mutable std::mutex mutex_;
     std::unordered_map<std::string, AgentConnectionInfo> agents_;
     std::unordered_map<std::string, ActivePromptInfo> active_dialog_prompts_;
     std::unordered_map<std::string, std::unordered_set<std::string>> user_active_dialogs_;
+    std::unordered_map<std::string, std::vector<QueuedDialogEvent>> queued_dialog_events_;
+    uint64_t event_seq_{0};
     PublishAgentFn publish_agent_fn_;
     PublishDialogFn publish_dialog_fn_;
     PublishUserFn publish_user_fn_;

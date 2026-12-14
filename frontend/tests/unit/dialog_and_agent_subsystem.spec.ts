@@ -7,8 +7,12 @@ import {
   sortDialogMessages,
   extractLastDialogDocument,
   switchDialogWithDocumentContext,
+  resetDialogEventTrackingForTesting,
 } from '../../src/stores/dialogStore';
+import { useReviewStore } from '../../src/stores/reviewStore';
 import * as dialogApi from '../../src/api/dialogs';
+import * as reviewApi from '../../src/api/reviews';
+import * as documentsApi from '../../src/api/documents';
 import { DialogMessage } from '../../src/types/dialog';
 import { EditorToolbar } from '../../src/components/editor/EditorToolbar';
 import { DialogSidecar } from '../../src/components/dialog/DialogSidecar';
@@ -17,6 +21,7 @@ import { computeReplacementChange } from '../../src/utils/diffPatcher';
 describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetDialogEventTrackingForTesting();
     useUIStore.setState({
       dialogSidecarOpen: false,
     });
@@ -41,6 +46,9 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
       streamingContent: '',
       activeToolActivity: null,
       diffProposals: [],
+      agentActions: [],
+      diffProposalsByDialog: {},
+      agentActionsByDialog: {},
       contextSnapshot: null,
       pairingModalOpen: false,
       ws: null,
@@ -1970,5 +1978,249 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
     expect(dlg?.last_document_id).toBe('doc-x');
     expect(dlg?.last_document_path).toBe('docs/x.md');
     expect(dlg?.last_document_title).toBe('Doc X');
+  });
+
+  it('executes background add_suggestion immediately against target document without polluting active document review store', async () => {
+    const mockSockets: any[] = [];
+    const origWindow = (globalThis as any).window;
+    const origWS = (globalThis as any).WebSocket;
+
+    class FakeWS {
+      static OPEN = 1;
+      static CLOSED = 3;
+      static CLOSING = 2;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onerror: ((e: any) => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(public url: string) {
+        mockSockets.push(this);
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+
+    (globalThis as any).window = {
+      location: { protocol: 'http:', host: 'localhost:8080' },
+    };
+    (globalThis as any).WebSocket = FakeWS;
+
+    try {
+      // Currently viewing Doc B in Chat B
+      useReviewStore.setState({
+        documentId: 'doc-b',
+        suggestions: [],
+        comments: [],
+      });
+      useDialogStore.setState({
+        activeDialogId: 'dlg-b',
+        dialogs: [
+          { id: 'dlg-a', user_id: 'u-1', title: 'Chat A', created_at: '', updated_at: '', last_document_id: 'doc-a' },
+          { id: 'dlg-b', user_id: 'u-1', title: 'Chat B', created_at: '', updated_at: '', last_document_id: 'doc-b' },
+        ],
+      });
+
+      const fetchDocSpy = vi.spyOn(documentsApi, 'fetchDocument').mockResolvedValue({
+        id: 'doc-a',
+        path: 'a.md',
+        title: 'Doc A',
+        content: 'Intro paragraph.\nOld sentence in Doc A.\nConclusion.',
+      } as any);
+      const createSuggSpy = vi.spyOn(reviewApi, 'createSuggestion').mockResolvedValue({
+        id: 'sugg-created-1',
+        document_id: 'doc-a',
+        original_text: 'Old sentence in Doc A.',
+        suggested_text: 'Improved sentence in Doc A.',
+        status: 'PENDING',
+        created_at: new Date().toISOString(),
+      } as any);
+      vi.spyOn(dialogApi, 'fetchMessages').mockResolvedValue([]);
+
+      useDialogStore.getState().connectDialogWs('dlg-b');
+      expect(mockSockets).toHaveLength(1);
+
+      // Background Chat A emits add_suggestion for Doc A while user is viewing Chat B / Doc B
+      mockSockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: 'agent_action',
+          id: 'act-bg-sugg-1',
+          dialog_id: 'dlg-a',
+          document_id: 'doc-a',
+          action: 'add_suggestion',
+          payload: {
+            original_text: 'Old sentence in Doc A.',
+            suggested_text: 'Improved sentence in Doc A.',
+          },
+          timestamp: Date.now(),
+        }),
+      });
+
+      // Wait for async background review execution
+      await vi.waitFor(() => {
+        const actionsA = useDialogStore.getState().agentActionsByDialog['dlg-a'] || [];
+        expect(actionsA[0]?.status).toBe('applied');
+      });
+
+      expect(fetchDocSpy).toHaveBeenCalledWith('doc-a');
+      expect(createSuggSpy).toHaveBeenCalledWith(
+        'doc-a',
+        'Old sentence in Doc A.',
+        'Improved sentence in Doc A.',
+        expect.objectContaining({
+          type: 'dual',
+          offset: 'Intro paragraph.\n'.length,
+          length: 'Old sentence in Doc A.'.length,
+        })
+      );
+      // Doc B's review store must NOT be polluted with Doc A's suggestion
+      expect(useReviewStore.getState().suggestions).toHaveLength(0);
+      // Chat B's active action list must remain empty
+      expect(useDialogStore.getState().agentActions).toHaveLength(0);
+      // Ack must be sent over WS for the applied background action
+      expect(mockSockets[0].send).toHaveBeenCalledWith(
+        JSON.stringify({ type: 'ack_dialog_event', dialog_id: 'dlg-a', event_id: 'act-bg-sugg-1' })
+      );
+
+      // Switching to Chat A restores its applied action card
+      await useDialogStore.getState().selectDialog('dlg-a');
+      expect(useDialogStore.getState().agentActions).toHaveLength(1);
+      expect(useDialogStore.getState().agentActions[0].id).toBe('act-bg-sugg-1');
+      expect(useDialogStore.getState().agentActions[0].status).toBe('applied');
+    } finally {
+      useDialogStore.getState().disconnectDialogWs();
+      (globalThis as any).window = origWindow;
+      (globalThis as any).WebSocket = origWS;
+    }
+  });
+
+  it('queues background direct_edit and diff_proposal safely until switching back, and replays unacked queued_events on reconnect', async () => {
+    const mockSockets: any[] = [];
+    const origWindow = (globalThis as any).window;
+    const origWS = (globalThis as any).WebSocket;
+
+    class FakeWS {
+      static OPEN = 1;
+      static CLOSED = 3;
+      static CLOSING = 2;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onerror: ((e: any) => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(public url: string) {
+        mockSockets.push(this);
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+
+    (globalThis as any).window = {
+      location: { protocol: 'http:', host: 'localhost:8080' },
+    };
+    (globalThis as any).WebSocket = FakeWS;
+
+    try {
+      useDialogStore.setState({
+        activeDialogId: 'dlg-b',
+        dialogs: [
+          { id: 'dlg-a', user_id: 'u-1', title: 'Chat A', created_at: '', updated_at: '', last_document_id: 'doc-a' },
+          { id: 'dlg-b', user_id: 'u-1', title: 'Chat B', created_at: '', updated_at: '', last_document_id: 'doc-b' },
+        ],
+      });
+      vi.spyOn(dialogApi, 'fetchMessages').mockResolvedValue([]);
+
+      useDialogStore.getState().connectDialogWs('dlg-b');
+
+      // Background Chat A emits a direct_edit and a diff_proposal for Doc A while user is on Chat B
+      mockSockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: 'agent_action',
+          id: 'act-bg-edit-1',
+          dialog_id: 'dlg-a',
+          document_id: 'doc-a',
+          action: 'direct_edit',
+          payload: { original_text: 'alpha', replacement_text: 'beta' },
+          timestamp: 1000,
+        }),
+      });
+      mockSockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: 'diff_proposal',
+          id: 'diff-bg-1',
+          dialog_id: 'dlg-a',
+          document_id: 'doc-a',
+          diff: '--- a/a.md\n+++ b/a.md\n@@ -1 +1 @@\n-alpha\n+beta',
+          timestamp: 1001,
+        }),
+      });
+
+      // Chat B is untouched; Chat A holds both queued items as pending/unapplied
+      expect(useDialogStore.getState().agentActions).toHaveLength(0);
+      expect(useDialogStore.getState().diffProposals).toHaveLength(0);
+      expect(useDialogStore.getState().agentActionsByDialog['dlg-a']).toHaveLength(1);
+      expect(useDialogStore.getState().agentActionsByDialog['dlg-a'][0].status).toBe('pending');
+      expect(useDialogStore.getState().diffProposalsByDialog['dlg-a']).toHaveLength(1);
+      expect(mockSockets[0].send).not.toHaveBeenCalled();
+
+      // Switch back to Chat A -> pending direct_edit & diff_proposal are restored
+      await useDialogStore.getState().selectDialog('dlg-a');
+      expect(useDialogStore.getState().agentActions).toHaveLength(1);
+      expect(useDialogStore.getState().agentActions[0].id).toBe('act-bg-edit-1');
+      expect(useDialogStore.getState().agentActions[0].status).toBe('pending');
+      expect(useDialogStore.getState().diffProposals).toHaveLength(1);
+      expect(useDialogStore.getState().diffProposals[0].id).toBe('diff-bg-1');
+
+      // Connected replay with the same IDs must deduplicate and also add any new missed queued event
+      const wsA = mockSockets[mockSockets.length - 1];
+      wsA.onmessage?.({
+        data: JSON.stringify({
+          type: 'connected',
+          dialog_id: 'dlg-a',
+          is_generating: false,
+          pending_dialogs: {},
+          queued_events: [
+            {
+              type: 'agent_action',
+              id: 'act-bg-edit-1',
+              dialog_id: 'dlg-a',
+              document_id: 'doc-a',
+              action: 'direct_edit',
+              payload: { original_text: 'alpha', replacement_text: 'beta' },
+              timestamp: 1000,
+            },
+            {
+              type: 'agent_action',
+              id: 'act-replayed-2',
+              dialog_id: 'dlg-a',
+              document_id: 'doc-a',
+              action: 'direct_edit',
+              payload: { original_text: 'gamma', replacement_text: 'delta' },
+              timestamp: 1002,
+            },
+          ],
+        }),
+      });
+
+      expect(useDialogStore.getState().agentActions.map((a) => a.id)).toEqual([
+        'act-bg-edit-1',
+        'act-replayed-2',
+      ]);
+
+      // Applying the edit and diff proposal marks them applied and acks both on WS
+      useDialogStore.getState().updateAgentActionStatus('act-bg-edit-1', 'applied');
+      useDialogStore.getState().markDiffProposalApplied('diff-bg-1');
+      expect(wsA.send).toHaveBeenCalledWith(
+        JSON.stringify({ type: 'ack_dialog_event', dialog_id: 'dlg-a', event_id: 'act-bg-edit-1' })
+      );
+      expect(wsA.send).toHaveBeenCalledWith(
+        JSON.stringify({ type: 'ack_dialog_event', dialog_id: 'dlg-a', event_id: 'diff-bg-1' })
+      );
+      expect(useDialogStore.getState().diffProposals[0].applied).toBe(true);
+    } finally {
+      useDialogStore.getState().disconnectDialogWs();
+      (globalThis as any).window = origWindow;
+      (globalThis as any).WebSocket = origWS;
+    }
   });
 });

@@ -15,6 +15,10 @@ import {
   AgentAction,
 } from '../types/dialog';
 import * as dialogApi from '../api/dialogs';
+import * as reviewApi from '../api/reviews';
+import { fetchDocument } from '../api/documents';
+import { createQuoteSelector } from '../review/textAnchoring';
+import { useReviewStore } from './reviewStore';
 import { TOKEN_STORAGE_KEY } from '../api/client';
 
 export const sortDialogMessages = (messages: DialogMessage[]): DialogMessage[] => {
@@ -111,8 +115,190 @@ let reconnectAttempts = 0;
 let isExplicitDisconnect = false;
 let pollIntervalTimer: ReturnType<typeof setInterval> | null = null;
 let suppressedDocSync: { docKey: string; expiresAt: number } | null = null;
+const executingBackgroundActionIds = new Set<string>();
+const ackedEventIds = new Set<string>();
 export const PROMPT_TIMEOUT_MS = 600_000; // 10 minutes (600 seconds)
 const POLL_INTERVAL_MS = 3_000;
+
+export const BACKGROUND_REVIEW_ACTIONS = new Set<string>([
+  'add_suggestion',
+  'add_comment',
+  'reply_comment',
+  'reject_suggestion',
+  'remove_suggestion',
+]);
+
+export const resetDialogEventTrackingForTesting = () => {
+  executingBackgroundActionIds.clear();
+  ackedEventIds.clear();
+};
+
+export const isBackgroundActionExecuting = (actionId: string): boolean => {
+  return executingBackgroundActionIds.has(actionId);
+};
+
+export const executeBackgroundReviewAction = async (action: AgentAction): Promise<void> => {
+  if (!BACKGROUND_REVIEW_ACTIONS.has(action.action)) return;
+  if (executingBackgroundActionIds.has(action.id) || ackedEventIds.has(action.id)) return;
+
+  const existing = (useDialogStore.getState().agentActionsByDialog[action.dialog_id] || []).find(
+    (a) => a.id === action.id
+  );
+  if (existing && existing.status === 'applied') return;
+
+  executingBackgroundActionIds.add(action.id);
+  try {
+    const payload = action.payload || {};
+    const targetDocId = action.document_id;
+
+    switch (action.action) {
+      case 'add_suggestion': {
+        if (!targetDocId) {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'No target document ID for suggestion', action.dialog_id);
+          return;
+        }
+        const orig = payload.original_text || '';
+        const sugg = payload.suggested_text || '';
+        let anchor: any = payload.anchor;
+        if (!anchor) {
+          let docText = '';
+          try {
+            const doc = await fetchDocument(targetDocId);
+            docText = doc?.content || '';
+          } catch {
+            docText = '';
+          }
+          const idx = orig ? docText.indexOf(orig) : -1;
+          const start = idx >= 0 ? idx : 0;
+          const end = idx >= 0 ? idx + orig.length : 0;
+          anchor = {
+            type: 'dual',
+            quote: createQuoteSelector(docText, start, end),
+            offset: start,
+            length: end - start,
+          };
+        }
+        const created = await reviewApi.createSuggestion(targetDocId, orig, sugg, anchor);
+        if (created) {
+          if (useReviewStore.getState().documentId === targetDocId) {
+            useReviewStore.setState((state) => ({
+              suggestions: [created, ...state.suggestions.filter((s) => s.id !== created.id)],
+            }));
+          }
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'applied', undefined, action.dialog_id);
+        } else {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'Failed to create suggestion', action.dialog_id);
+        }
+        break;
+      }
+
+      case 'add_comment': {
+        if (!targetDocId) {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'No target document ID for comment', action.dialog_id);
+          return;
+        }
+        const commentContent = payload.content || '';
+        const target = payload.target_text || '';
+        let anchor: any = payload.anchor;
+        if (!anchor) {
+          let docText = '';
+          try {
+            const doc = await fetchDocument(targetDocId);
+            docText = doc?.content || '';
+          } catch {
+            docText = '';
+          }
+          const idx = target ? docText.indexOf(target) : -1;
+          const start = idx >= 0 ? idx : 0;
+          const end = idx >= 0 ? idx + target.length : 0;
+          anchor = {
+            type: 'dual',
+            quote: createQuoteSelector(docText, start, end),
+            offset: start,
+            length: end - start,
+          };
+        }
+        const created = await reviewApi.createComment(targetDocId, commentContent, anchor);
+        if (created) {
+          if (useReviewStore.getState().documentId === targetDocId) {
+            useReviewStore.setState((state) => ({
+              comments: [created, ...state.comments.filter((c) => c.id !== created.id)],
+            }));
+          }
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'applied', undefined, action.dialog_id);
+        } else {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'Failed to create comment', action.dialog_id);
+        }
+        break;
+      }
+
+      case 'reply_comment': {
+        const commentId = payload.comment_id;
+        const replyText = payload.content || '';
+        if (commentId && replyText) {
+          const reply = await reviewApi.replyComment(commentId, replyText);
+          if (reply && useReviewStore.getState().comments.some((c) => c.id === commentId)) {
+            useReviewStore.setState((state) => ({
+              comments: state.comments.map((c) =>
+                c.id === commentId
+                  ? { ...c, replies: [...(c.replies || []).filter((r) => r.id !== reply.id), reply] }
+                  : c
+              ),
+            }));
+          }
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'applied', undefined, action.dialog_id);
+        } else {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'Missing comment_id or content', action.dialog_id);
+        }
+        break;
+      }
+
+      case 'reject_suggestion':
+      case 'remove_suggestion': {
+        const suggId = payload.suggestion_id;
+        if (suggId) {
+          const updated = await reviewApi.rejectSuggestion(suggId);
+          if (updated && useReviewStore.getState().suggestions.some((s) => s.id === suggId)) {
+            useReviewStore.setState((state) => ({
+              suggestions: state.suggestions.map((s) => (s.id === suggId ? updated : s)),
+            }));
+          }
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'applied', undefined, action.dialog_id);
+        } else {
+          useDialogStore
+            .getState()
+            .updateAgentActionStatus(action.id, 'failed', 'No suggestion_id provided', action.dialog_id);
+        }
+        break;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[DialogStore] Error executing background review action:', err);
+    useDialogStore
+      .getState()
+      .updateAgentActionStatus(action.id, 'failed', err?.message || String(err), action.dialog_id);
+  } finally {
+    executingBackgroundActionIds.delete(action.id);
+  }
+};
 
 export const extractLastDialogDocument = (
   dialog?: Dialog | null,
@@ -303,6 +489,8 @@ interface DialogState {
   activeToolActivity: { tool: string; status: string } | null;
   diffProposals: DiffProposal[];
   agentActions: AgentAction[];
+  diffProposalsByDialog: Record<string, DiffProposal[]>;
+  agentActionsByDialog: Record<string, AgentAction[]>;
   contextSnapshot: ContextSnapshot | null;
   pairingModalOpen: boolean;
   ws: WebSocket | null;
@@ -324,7 +512,14 @@ interface DialogState {
   forkDialog: (upToMessageId?: string, customTitle?: string) => Promise<Dialog | null>;
   setContextSnapshot: (snapshot: ContextSnapshot | null) => void;
   clearContextSnapshot: () => void;
-  updateAgentActionStatus: (actionId: string, status: 'applied' | 'failed', error?: string) => void;
+  updateAgentActionStatus: (
+    actionId: string,
+    status: 'applied' | 'failed',
+    error?: string,
+    dialogId?: string
+  ) => void;
+  markDiffProposalApplied: (proposalId: string, dialogId?: string) => void;
+  ackDialogEvent: (dialogId: string, eventId: string) => void;
   refreshAgentStatus: () => Promise<void>;
   setPairingModalOpen: (open: boolean) => void;
   connectDialogWs: (dialogId: string) => void;
@@ -357,6 +552,8 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   activeToolActivity: null,
   diffProposals: [],
   agentActions: [],
+  diffProposalsByDialog: {},
+  agentActionsByDialog: {},
   contextSnapshot: null,
   pairingModalOpen: false,
   ws: null,
@@ -532,13 +729,29 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     const nextUnread = { ...prevState.unreadCounts };
     delete nextUnread[dialogId];
 
+    const nextActionsByDialog: Record<string, AgentAction[]> = { ...prevState.agentActionsByDialog };
+    const nextProposalsByDialog: Record<string, DiffProposal[]> = { ...prevState.diffProposalsByDialog };
+    if (prevState.activeDialogId) {
+      if (prevState.agentActions.length > 0) {
+        nextActionsByDialog[prevState.activeDialogId] = prevState.agentActions;
+      }
+      if (prevState.diffProposals.length > 0) {
+        nextProposalsByDialog[prevState.activeDialogId] = prevState.diffProposals;
+      }
+    }
+
+    const restoredActions = nextActionsByDialog[dialogId] || [];
+    const restoredProposals = nextProposalsByDialog[dialogId] || [];
+
     set({
       activeDialogId: dialogId,
       messages: [],
       streamingContent: targetPending?.streamingContent || '',
       activeToolActivity: targetPending?.activeToolActivity || null,
-      diffProposals: [],
-      agentActions: [],
+      diffProposals: restoredProposals,
+      agentActions: restoredActions,
+      diffProposalsByDialog: nextProposalsByDialog,
+      agentActionsByDialog: nextActionsByDialog,
       isLoading: true,
       isGenerating: isTargetGenerating,
       generatingStartTime: targetPending ? targetPending.startedAt : null,
@@ -664,12 +877,18 @@ export const useDialogStore = create<DialogState>((set, get) => ({
       delete nextUnread[dialogId];
       const nextLastSeen = { ...stateBefore.lastSeenByDialog };
       delete nextLastSeen[dialogId];
+      const nextActionsByDialog = { ...stateBefore.agentActionsByDialog };
+      delete nextActionsByDialog[dialogId];
+      const nextProposalsByDialog = { ...stateBefore.diffProposalsByDialog };
+      delete nextProposalsByDialog[dialogId];
       saveLastSeenStorage(nextLastSeen);
       set({
         dialogs: remaining,
         pendingDialogs: nextPending,
         unreadCounts: nextUnread,
         lastSeenByDialog: nextLastSeen,
+        agentActionsByDialog: nextActionsByDialog,
+        diffProposalsByDialog: nextProposalsByDialog,
       });
 
       if (get().activeDialogId === dialogId) {
@@ -1032,7 +1251,21 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     if (!activeId) return;
     try {
       const remaining = await dialogApi.truncateDialog(activeId, messageId, inclusive);
-      set({ messages: sortDialogMessages(remaining), streamingContent: '', activeToolActivity: null });
+      set((state) => {
+        const nextActions = { ...state.agentActionsByDialog };
+        delete nextActions[activeId];
+        const nextProposals = { ...state.diffProposalsByDialog };
+        delete nextProposals[activeId];
+        return {
+          messages: sortDialogMessages(remaining),
+          streamingContent: '',
+          activeToolActivity: null,
+          agentActions: [],
+          diffProposals: [],
+          agentActionsByDialog: nextActions,
+          diffProposalsByDialog: nextProposals,
+        };
+      });
     } catch (err) {
       console.warn(`[DialogStore] Failed to reset dialog ${activeId} to message ${messageId}:`, err);
     }
@@ -1062,17 +1295,89 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     set({ contextSnapshot: null });
   },
 
-  updateAgentActionStatus: (actionId: string, status: 'applied' | 'failed', error?: string) => {
-    set((state) => ({
-      agentActions: state.agentActions.map((a) => {
-        if (a.id !== actionId) return a;
-        // Never downgrade an already 'applied' action to 'failed'
-        if (a.status === 'applied' && status === 'failed') {
-          return a;
-        }
-        return { ...a, status, error };
-      }),
-    }));
+  ackDialogEvent: (dialogId: string, eventId: string) => {
+    if (!dialogId || !eventId) return;
+    ackedEventIds.add(eventId);
+    const ws = get().ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'ack_dialog_event', dialog_id: dialogId, event_id: eventId }));
+      } catch (err) {
+        console.warn('[DialogStore] Failed to send ack_dialog_event:', err);
+      }
+    }
+  },
+
+  markDiffProposalApplied: (proposalId: string, dialogId?: string) => {
+    const state = get();
+    const targetDialogId =
+      dialogId ||
+      state.diffProposals.find((p) => p.id === proposalId)?.dialog_id ||
+      Object.keys(state.diffProposalsByDialog).find((did) =>
+        (state.diffProposalsByDialog[did] || []).some((p) => p.id === proposalId)
+      ) ||
+      state.activeDialogId ||
+      '';
+
+    set((s) => {
+      const patchList = (list: DiffProposal[]) =>
+        list.map((p) => (p.id === proposalId ? { ...p, applied: true } : p));
+      const nextByDialog = { ...s.diffProposalsByDialog };
+      if (targetDialogId && nextByDialog[targetDialogId]) {
+        nextByDialog[targetDialogId] = patchList(nextByDialog[targetDialogId]);
+      }
+      return {
+        diffProposals: patchList(s.diffProposals),
+        diffProposalsByDialog: nextByDialog,
+      };
+    });
+
+    if (targetDialogId) {
+      get().ackDialogEvent(targetDialogId, proposalId);
+    }
+  },
+
+  updateAgentActionStatus: (
+    actionId: string,
+    status: 'applied' | 'failed',
+    error?: string,
+    dialogId?: string
+  ) => {
+    const stateBefore = get();
+    const resolvedDialogId =
+      dialogId ||
+      stateBefore.agentActions.find((a) => a.id === actionId)?.dialog_id ||
+      Object.keys(stateBefore.agentActionsByDialog).find((did) =>
+        (stateBefore.agentActionsByDialog[did] || []).some((a) => a.id === actionId)
+      ) ||
+      stateBefore.activeDialogId ||
+      '';
+
+    set((state) => {
+      const updateList = (list: AgentAction[]) =>
+        list.map((a) => {
+          if (a.id !== actionId) return a;
+          // Never downgrade an already 'applied' action to 'failed'
+          if (a.status === 'applied' && status === 'failed') {
+            return a;
+          }
+          return { ...a, status, error };
+        });
+
+      const nextByDialog = { ...state.agentActionsByDialog };
+      if (resolvedDialogId && nextByDialog[resolvedDialogId]) {
+        nextByDialog[resolvedDialogId] = updateList(nextByDialog[resolvedDialogId]);
+      }
+
+      return {
+        agentActions: updateList(state.agentActions),
+        agentActionsByDialog: nextByDialog,
+      };
+    });
+
+    if (resolvedDialogId) {
+      get().ackDialogEvent(resolvedDialogId, actionId);
+    }
   },
 
   refreshAgentStatus: async () => {
@@ -1209,6 +1514,61 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                 }
               }
 
+              if (data.dialog_id === state.activeDialogId && Array.isArray(data.queued_events) && data.queued_events.length > 0) {
+                const targetId = data.dialog_id as string;
+                const existingActions = state.agentActionsByDialog[targetId] || state.agentActions;
+                const existingProposals = state.diffProposalsByDialog[targetId] || state.diffProposals;
+                const mergedActions = [...existingActions];
+                const mergedProposals = [...existingProposals];
+                const seenActionIds = new Set(mergedActions.map((a) => a.id));
+                const seenProposalIds = new Set(mergedProposals.map((p) => p.id));
+
+                for (const ev of data.queued_events) {
+                  if (!ev || typeof ev !== 'object') continue;
+                  const evId = typeof ev.id === 'string' && ev.id ? ev.id : '';
+                  if (evId && ackedEventIds.has(evId)) continue;
+                  if (ev.type === 'agent_action' && ev.action) {
+                    const id = evId || `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenActionIds.has(id)) {
+                      seenActionIds.add(id);
+                      mergedActions.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        action: ev.action,
+                        payload: ev.payload || {},
+                        status: 'pending',
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  } else if (ev.type === 'diff_proposal' && ev.diff) {
+                    const id = evId || `diff-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenProposalIds.has(id)) {
+                      seenProposalIds.add(id);
+                      mergedProposals.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        diff: ev.diff,
+                        applied: false,
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  }
+                }
+
+                updates.agentActions = mergedActions;
+                updates.diffProposals = mergedProposals;
+                updates.agentActionsByDialog = {
+                  ...state.agentActionsByDialog,
+                  [targetId]: mergedActions,
+                };
+                updates.diffProposalsByDialog = {
+                  ...state.diffProposalsByDialog,
+                  [targetId]: mergedProposals,
+                };
+              }
+
               return updates;
             });
 
@@ -1315,7 +1675,62 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   }
                 }
 
-                return updates;
+                if (data.dialog_id === state.activeDialogId && Array.isArray(data.queued_events) && data.queued_events.length > 0) {
+                const targetId = data.dialog_id as string;
+                const existingActions = state.agentActionsByDialog[targetId] || state.agentActions;
+                const existingProposals = state.diffProposalsByDialog[targetId] || state.diffProposals;
+                const mergedActions = [...existingActions];
+                const mergedProposals = [...existingProposals];
+                const seenActionIds = new Set(mergedActions.map((a) => a.id));
+                const seenProposalIds = new Set(mergedProposals.map((p) => p.id));
+
+                for (const ev of data.queued_events) {
+                  if (!ev || typeof ev !== 'object') continue;
+                  const evId = typeof ev.id === 'string' && ev.id ? ev.id : '';
+                  if (evId && ackedEventIds.has(evId)) continue;
+                  if (ev.type === 'agent_action' && ev.action) {
+                    const id = evId || `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenActionIds.has(id)) {
+                      seenActionIds.add(id);
+                      mergedActions.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        action: ev.action,
+                        payload: ev.payload || {},
+                        status: 'pending',
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  } else if (ev.type === 'diff_proposal' && ev.diff) {
+                    const id = evId || `diff-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenProposalIds.has(id)) {
+                      seenProposalIds.add(id);
+                      mergedProposals.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        diff: ev.diff,
+                        applied: false,
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  }
+                }
+
+                updates.agentActions = mergedActions;
+                updates.diffProposals = mergedProposals;
+                updates.agentActionsByDialog = {
+                  ...state.agentActionsByDialog,
+                  [targetId]: mergedActions,
+                };
+                updates.diffProposalsByDialog = {
+                  ...state.diffProposalsByDialog,
+                  [targetId]: mergedProposals,
+                };
+              }
+
+              return updates;
               });
 
               if (isActive && isGen) {
@@ -1349,6 +1764,61 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   updates.streamingContent = '';
                 }
               }
+              if (data.dialog_id === state.activeDialogId && Array.isArray(data.queued_events) && data.queued_events.length > 0) {
+                const targetId = data.dialog_id as string;
+                const existingActions = state.agentActionsByDialog[targetId] || state.agentActions;
+                const existingProposals = state.diffProposalsByDialog[targetId] || state.diffProposals;
+                const mergedActions = [...existingActions];
+                const mergedProposals = [...existingProposals];
+                const seenActionIds = new Set(mergedActions.map((a) => a.id));
+                const seenProposalIds = new Set(mergedProposals.map((p) => p.id));
+
+                for (const ev of data.queued_events) {
+                  if (!ev || typeof ev !== 'object') continue;
+                  const evId = typeof ev.id === 'string' && ev.id ? ev.id : '';
+                  if (evId && ackedEventIds.has(evId)) continue;
+                  if (ev.type === 'agent_action' && ev.action) {
+                    const id = evId || `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenActionIds.has(id)) {
+                      seenActionIds.add(id);
+                      mergedActions.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        action: ev.action,
+                        payload: ev.payload || {},
+                        status: 'pending',
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  } else if (ev.type === 'diff_proposal' && ev.diff) {
+                    const id = evId || `diff-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                    if (!seenProposalIds.has(id)) {
+                      seenProposalIds.add(id);
+                      mergedProposals.push({
+                        id,
+                        dialog_id: targetId,
+                        document_id: ev.document_id,
+                        diff: ev.diff,
+                        applied: false,
+                        timestamp: Number(ev.timestamp) || Date.now(),
+                      });
+                    }
+                  }
+                }
+
+                updates.agentActions = mergedActions;
+                updates.diffProposals = mergedProposals;
+                updates.agentActionsByDialog = {
+                  ...state.agentActionsByDialog,
+                  [targetId]: mergedActions,
+                };
+                updates.diffProposalsByDialog = {
+                  ...state.diffProposalsByDialog,
+                  [targetId]: mergedProposals,
+                };
+              }
+
               return updates;
             });
           } else if (type === 'user_message') {
@@ -1414,41 +1884,112 @@ export const useDialogStore = create<DialogState>((set, get) => ({
               });
             }
           } else if (type === 'diff_proposal') {
-            if (data.dialog_id === get().activeDialogId && data.diff) {
-              const proposal: DiffProposal & { timestamp?: number } = {
-                id: `diff-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-                dialog_id: data.dialog_id,
-                document_id: data.document_id,
-                diff: data.diff,
-                applied: false,
-                timestamp: Date.now(),
-              };
-              set((state) => ({
-                diffProposals: [...state.diffProposals, proposal],
-                lastActivityTime: Date.now(),
-              }));
+            const targetId: string | undefined = data.dialog_id;
+            if (targetId && data.diff) {
+              const proposalId =
+                typeof data.id === 'string' && data.id
+                  ? data.id
+                  : `diff-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+              if (!ackedEventIds.has(proposalId)) {
+                const proposal: DiffProposal & { timestamp?: number } = {
+                  id: proposalId,
+                  dialog_id: targetId,
+                  document_id: data.document_id,
+                  diff: data.diff,
+                  applied: false,
+                  timestamp: Number(data.timestamp) || Date.now(),
+                };
+                set((state) => {
+                  const prevForDialog =
+                    state.diffProposalsByDialog[targetId] ||
+                    (state.activeDialogId === targetId ? state.diffProposals : []);
+                  if (prevForDialog.some((p) => p.id === proposalId)) {
+                    return {};
+                  }
+                  const updatedForDialog = [...prevForDialog, proposal];
+                  const isActive = targetId === state.activeDialogId;
+                  return {
+                    diffProposalsByDialog: {
+                      ...state.diffProposalsByDialog,
+                      [targetId]: updatedForDialog,
+                    },
+                    ...(isActive
+                      ? {
+                          diffProposals: updatedForDialog,
+                          lastActivityTime: Date.now(),
+                        }
+                      : {}),
+                  };
+                });
+              }
             }
           } else if (type === 'agent_action') {
-            if (data.dialog_id === get().activeDialogId && data.action) {
-              const actionRecord: AgentAction = {
-                id: `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-                dialog_id: data.dialog_id,
-                document_id: data.document_id,
-                action: data.action,
-                payload: data.payload || {},
-                status: 'pending',
-                timestamp: Date.now(),
-              };
-              set((state) => ({
-                agentActions: [...state.agentActions, actionRecord],
-                lastActivityTime: Date.now(),
-              }));
+            const targetId: string | undefined = data.dialog_id;
+            if (targetId && data.action) {
+              const actionId =
+                typeof data.id === 'string' && data.id
+                  ? data.id
+                  : `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+              if (!ackedEventIds.has(actionId)) {
+                const actionRecord: AgentAction = {
+                  id: actionId,
+                  dialog_id: targetId,
+                  document_id: data.document_id,
+                  action: data.action,
+                  payload: data.payload || {},
+                  status: 'pending',
+                  timestamp: Number(data.timestamp) || Date.now(),
+                };
+                let added = false;
+                const isActive = targetId === get().activeDialogId;
+                set((state) => {
+                  const prevForDialog =
+                    state.agentActionsByDialog[targetId] ||
+                    (state.activeDialogId === targetId ? state.agentActions : []);
+                  if (prevForDialog.some((a) => a.id === actionId)) {
+                    return {};
+                  }
+                  added = true;
+                  const updatedForDialog = [...prevForDialog, actionRecord];
+                  return {
+                    agentActionsByDialog: {
+                      ...state.agentActionsByDialog,
+                      [targetId]: updatedForDialog,
+                    },
+                    ...(state.activeDialogId === targetId
+                      ? {
+                          agentActions: updatedForDialog,
+                          lastActivityTime: Date.now(),
+                        }
+                      : {}),
+                  };
+                });
+
+                // Execute document-independent review actions (suggestions/comments) immediately even when chat is in background!
+                if (added && !isActive && BACKGROUND_REVIEW_ACTIONS.has(actionRecord.action)) {
+                  void executeBackgroundReviewAction(actionRecord);
+                }
+              }
             }
           } else if (type === 'dialog_truncated') {
             if (data.dialog_id === get().activeDialogId) {
               void (async () => {
                 const msgs = await dialogApi.fetchMessages(dialogId, 50);
-                set({ messages: sortDialogMessages(msgs), streamingContent: '', activeToolActivity: null });
+                set((state) => {
+                  const nextActions = { ...state.agentActionsByDialog };
+                  delete nextActions[dialogId];
+                  const nextProposals = { ...state.diffProposalsByDialog };
+                  delete nextProposals[dialogId];
+                  return {
+                    messages: sortDialogMessages(msgs),
+                    streamingContent: '',
+                    activeToolActivity: null,
+                    agentActions: [],
+                    diffProposals: [],
+                    agentActionsByDialog: nextActions,
+                    diffProposalsByDialog: nextProposals,
+                  };
+                });
               })();
             }
           } else if (type === 'prompt_complete' || type === 'prompt_stopped' || type === 'prompt_failed') {

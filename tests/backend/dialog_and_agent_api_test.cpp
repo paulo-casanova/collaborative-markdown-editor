@@ -643,6 +643,34 @@ int main() {
         assert(!mgr.is_prompt_pending("dlg-unit-1"));
         assert(mgr.is_prompt_pending("dlg-unit-2"));
 
+        // Unit test queued dialog events (background agent_action / diff_proposal), ownership-checked ack, and clear
+        auto ev1 = mgr.enqueue_dialog_event(alice_id, "dlg-unit-1", {
+            {"type", "agent_action"},
+            {"dialog_id", "dlg-unit-1"},
+            {"document_id", doc_id},
+            {"action", "direct_edit"},
+            {"payload", {{"diff", "@@ -1 +1 @@\n-a\n+b"}}}
+        });
+        auto ev2 = mgr.enqueue_dialog_event(alice_id, "dlg-unit-1", {
+            {"type", "diff_proposal"},
+            {"dialog_id", "dlg-unit-1"},
+            {"document_id", doc_id},
+            {"diff", "@@ -1 +1 @@\n-x\n+y"}
+        });
+        assert(ev1.contains("id") && !ev1["id"].get<std::string>().empty());
+        assert(ev2.contains("id") && !ev2["id"].get<std::string>().empty());
+        assert(ev1["id"] != ev2["id"]);
+        assert(mgr.get_queued_dialog_events("dlg-unit-1").size() == 2);
+        // Bob cannot ack Alice's queued event
+        assert(!mgr.ack_dialog_event(bob_id, "dlg-unit-1", ev1["id"].get<std::string>()));
+        assert(mgr.get_queued_dialog_events("dlg-unit-1").size() == 2);
+        // Alice can ack her own event
+        assert(mgr.ack_dialog_event(alice_id, "dlg-unit-1", ev1["id"].get<std::string>()));
+        auto rem_ev = mgr.get_queued_dialog_events("dlg-unit-1");
+        assert(rem_ev.size() == 1 && rem_ev[0]["id"] == ev2["id"]);
+        mgr.clear_dialog_events("dlg-unit-1");
+        assert(mgr.get_queued_dialog_events("dlg-unit-1").empty());
+
         // Verify REST GET /api/v1/dialogs & GET /api/v1/dialogs/:id include last_message_* & is_generating
         nlohmann::json d_body = {{"title", "Metadata Status Thread"}};
         auto create_resp = http_curl("POST", base_url + "/api/v1/dialogs",

@@ -23,7 +23,11 @@ import {
   WrapText,
   ArrowUp,
 } from 'lucide-react';
-import { useDialogStore, switchDialogWithDocumentContext } from '../../stores/dialogStore';
+import {
+  useDialogStore,
+  switchDialogWithDocumentContext,
+  isBackgroundActionExecuting,
+} from '../../stores/dialogStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useReviewStore } from '../../stores/reviewStore';
@@ -107,6 +111,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   const forkDialog = effectiveStore.forkDialog;
   const sendMessage = effectiveStore.sendMessage;
   const updateAgentActionStatus = effectiveStore.updateAgentActionStatus;
+  const markDiffProposalApplied = effectiveStore.markDiffProposalApplied;
   const setPairingModalOpen = effectiveStore.setPairingModalOpen;
   const refreshAgentStatus = effectiveStore.refreshAgentStatus;
   const stopGeneration = effectiveStore.stopGeneration;
@@ -370,12 +375,13 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
     };
   }, []);
 
-  // Automatically execute pending agent actions sequentially as they arrive
+  // Automatically execute pending agent actions sequentially as they arrive (or when switching back to target document)
   useEffect(() => {
     const hasPending = agentActions.some(
       (a) =>
         a.status === 'pending' &&
         !executingActionIdsRef.current.has(a.id) &&
+        !isBackgroundActionExecuting(a.id) &&
         (!a.document_id || !documentIdRef.current || a.document_id === documentIdRef.current)
     );
     if (!hasPending || isExecutingActionsRef.current || isUnmountedRef.current) return;
@@ -390,6 +396,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
               (a) =>
                 a.status === 'pending' &&
                 !executingActionIdsRef.current.has(a.id) &&
+                !isBackgroundActionExecuting(a.id) &&
                 (!a.document_id || !documentIdRef.current || a.document_id === documentIdRef.current)
             );
           if (!act) break;
@@ -573,6 +580,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
               (a) =>
                 a.status === 'pending' &&
                 !executingActionIdsRef.current.has(a.id) &&
+                !isBackgroundActionExecuting(a.id) &&
                 (!a.document_id || !documentIdRef.current || a.document_id === documentIdRef.current)
             );
           if (hasRemaining) {
@@ -583,7 +591,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
     };
 
     void processActionsSequentially();
-  }, [agentActions, updateAgentActionStatus]);
+  }, [agentActions, updateAgentActionStatus, documentId]);
 
   const currentDialog = dialogs.find((d) => d.id === activeDialogId);
   const isDialogRunning = useCallback(
@@ -1122,7 +1130,12 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
               <DiffProposalCard
                 key={item.data.id}
                 proposal={item.data}
-                onApply={onApplyDiff}
+                onApply={async (diff) => {
+                  const res = await onApplyDiff?.(diff);
+                  if (res !== false) {
+                    markDiffProposalApplied?.(item.data.id, item.data.dialog_id);
+                  }
+                }}
               />
             );
           }

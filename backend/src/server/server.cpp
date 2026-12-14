@@ -5778,6 +5778,10 @@ Result<void> Server::start() {
             }
             return;
         }
+        if (agent_manager_) {
+            agent_manager_->track_prompt_completed(dialog_id);
+            agent_manager_->clear_dialog_events(dialog_id);
+        }
         send_json(res, "200 OK", {{"status", "deleted"}});
     });
 
@@ -5968,6 +5972,7 @@ Result<void> Server::start() {
             }
 
             if (agent_manager_) {
+                agent_manager_->clear_dialog_events(dialog_id);
                 nlohmann::json trunc_event = {
                     {"type", "dialog_truncated"},
                     {"dialog_id", dialog_id},
@@ -6909,7 +6914,7 @@ Result<void> Server::start() {
                     std::string type = j.value("type", "");
                     if (type == "ping") {
                         ws->send("{\"type\":\"pong\"}", uWS::OpCode::TEXT);
-                    } else if (type == "token_stream" || type == "tool_activity" || type == "diff_proposal" || type == "agent_action") {
+                    } else if (type == "token_stream" || type == "tool_activity") {
                         std::string dialog_id = j.value("dialog_id", "");
                         if (!dialog_id.empty() && agent_manager_) {
                             if (type == "token_stream") {
@@ -6922,6 +6927,13 @@ Result<void> Server::start() {
                                 );
                             }
                             agent_manager_->send_to_dialog(dialog_id, std::string(message));
+                        }
+                    } else if (type == "diff_proposal" || type == "agent_action") {
+                        std::string dialog_id = j.value("dialog_id", "");
+                        if (!dialog_id.empty() && agent_manager_) {
+                            auto enriched = agent_manager_->enqueue_dialog_event(data->user_id, dialog_id, j);
+                            // Broadcast on user topic so both active and background UI clients receive it once
+                            agent_manager_->send_to_user(data->user_id, enriched.dump());
                         }
                     } else if (type == "prompt_complete") {
                         std::string dialog_id = j.value("dialog_id", "");
@@ -7112,9 +7124,17 @@ Result<void> Server::start() {
                 {"last_activity_at", nullptr},
                 {"streaming_content", ""},
                 {"active_tool_activity", nullptr},
-                {"pending_dialogs", nlohmann::json::object()}
+                {"pending_dialogs", nlohmann::json::object()},
+                {"queued_events", nlohmann::json::array()}
             };
             if (agent_manager_) {
+                auto queued = agent_manager_->get_queued_dialog_events(data->dialog_id);
+                nlohmann::json queued_arr = nlohmann::json::array();
+                for (auto& ev : queued) {
+                    queued_arr.push_back(std::move(ev));
+                }
+                conn["queued_events"] = std::move(queued_arr);
+
                 auto all_pending = agent_manager_->get_user_pending_prompts(data->user_id);
                 nlohmann::json pending_obj = nlohmann::json::object();
                 for (const auto& [dlg_id, info] : all_pending) {
@@ -7173,6 +7193,15 @@ Result<void> Server::start() {
                                 {"is_generating", false}
                             };
                             agent_manager_->send_to_user(data->user_id, activity_evt.dump());
+                        }
+                    } else if (type == "ack_dialog_event") {
+                        auto *data = ws->getUserData();
+                        if (data && agent_manager_) {
+                            std::string target_dialog_id = j.value("dialog_id", data->dialog_id);
+                            std::string event_id = j.value("event_id", "");
+                            if (!target_dialog_id.empty() && !event_id.empty()) {
+                                agent_manager_->ack_dialog_event(data->user_id, target_dialog_id, event_id);
+                            }
                         }
                     }
                 } catch (...) {}

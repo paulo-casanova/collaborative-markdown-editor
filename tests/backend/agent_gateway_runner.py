@@ -362,6 +362,71 @@ async def main():
             assert bg_ev.get("last_message_role") == "assistant"
             print("  - Multi-dialog running, switch-back cancel, and background completion notification verified.")
 
+            # Step 11c: Background agent_action & diff_proposal delivery on user topic + queued_events replay + ack
+            print("\n[STEP 11c] Testing background agent_action & diff_proposal queueing, delivery, and ack...")
+            await agent_ws.send(json.dumps({
+                "type": "agent_action",
+                "dialog_id": dialog2_id,
+                "document_id": "doc-bg-2",
+                "action": "add_suggestion",
+                "payload": {"original_text": "foo", "suggested_text": "bar"}
+            }))
+            await agent_ws.send(json.dumps({
+                "type": "agent_action",
+                "dialog_id": dialog2_id,
+                "document_id": "doc-bg-2",
+                "action": "direct_edit",
+                "payload": {"original_text": "old", "replacement_text": "new"}
+            }))
+            await agent_ws.send(json.dumps({
+                "type": "diff_proposal",
+                "dialog_id": dialog2_id,
+                "document_id": "doc-bg-2",
+                "diff": "--- a/doc2\n+++ b/doc2\n@@ -1 +1 @@\n-old\n+new"
+            }))
+
+            # ws1 (currently viewing dialog 1) receives all 3 background events for dialog 2 via user topic
+            bg1 = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+            bg2 = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+            bg3 = json.loads(await asyncio.wait_for(ws1.recv(), timeout=3.0))
+            assert bg1.get("type") == "agent_action" and bg1.get("dialog_id") == dialog2_id and bg1.get("action") == "add_suggestion"
+            assert bg2.get("type") == "agent_action" and bg2.get("dialog_id") == dialog2_id and bg2.get("action") == "direct_edit"
+            assert bg3.get("type") == "diff_proposal" and bg3.get("dialog_id") == dialog2_id
+            assert bg1.get("id") and bg2.get("id") and bg3.get("id")
+
+            # Simulate background add_suggestion executing immediately and sending ack_dialog_event
+            await ws1.send(json.dumps({
+                "type": "ack_dialog_event",
+                "dialog_id": dialog2_id,
+                "event_id": bg1["id"]
+            }))
+            await asyncio.sleep(0.05)
+
+            # Simulate switching to dialog 2 (or reloading): connected.queued_events must replay unacked direct_edit + diff_proposal only
+            async with websockets.connect(dialog2_ws_url) as ws2_replay:
+                c2_replay = json.loads(await asyncio.wait_for(ws2_replay.recv(), timeout=3.0))
+                assert c2_replay.get("type") == "connected"
+                queued = c2_replay.get("queued_events", [])
+                queued_ids = [q.get("id") for q in queued]
+                assert bg1["id"] not in queued_ids, "Already-acked suggestion action should not replay"
+                assert bg2["id"] in queued_ids, "Unacked direct_edit should replay on reconnect"
+                assert bg3["id"] in queued_ids, "Unacked diff_proposal should replay on reconnect"
+
+                # Ack remaining 2 events after applying
+                for qid in (bg2["id"], bg3["id"]):
+                    await ws2_replay.send(json.dumps({
+                        "type": "ack_dialog_event",
+                        "dialog_id": dialog2_id,
+                        "event_id": qid
+                    }))
+                await asyncio.sleep(0.05)
+
+            # Verify queued_events is now empty on next connect
+            async with websockets.connect(dialog2_ws_url) as ws2_clean:
+                c2_clean = json.loads(await asyncio.wait_for(ws2_clean.recv(), timeout=3.0))
+                assert c2_clean.get("queued_events") == []
+                print("  - Background action delivery, queued replay on reconnect, and ack cleanup verified.")
+
     # Step 12: Verify Agent status returns to offline after socket close
     print("\n[STEP 12] Verifying agent offline status after disconnect...")
     # Give the server event loop a brief moment to process the disconnect

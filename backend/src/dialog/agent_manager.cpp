@@ -195,4 +195,86 @@ std::vector<std::string> AgentManager::get_and_clear_pending_dialogs(const std::
     return result;
 }
 
+nlohmann::json AgentManager::enqueue_dialog_event(
+    const std::string& user_id,
+    const std::string& dialog_id,
+    nlohmann::json event
+) {
+    std::lock_guard lock(mutex_);
+    int64_t now_ms = now_epoch_ms();
+    std::string type = event.value("type", "");
+    std::string id = event.value("id", "");
+    if (id.empty()) {
+        ++event_seq_;
+        std::string prefix = (type == "diff_proposal") ? "diff" : "act";
+        id = prefix + "-" + std::to_string(now_ms) + "-" + std::to_string(event_seq_);
+        event["id"] = id;
+    }
+    if (!event.contains("timestamp") || !event["timestamp"].is_number()) {
+        event["timestamp"] = now_ms;
+    }
+
+    auto& queue = queued_dialog_events_[dialog_id];
+    constexpr size_t kMaxQueuedEventsPerDialog = 50;
+    if (queue.size() >= kMaxQueuedEventsPerDialog) {
+        queue.erase(queue.begin());
+    }
+    queue.push_back(QueuedDialogEvent{
+        .id = id,
+        .type = type,
+        .dialog_id = dialog_id,
+        .user_id = user_id,
+        .event = event,
+        .created_at_ms = now_ms
+    });
+
+    auto pit = active_dialog_prompts_.find(dialog_id);
+    if (pit != active_dialog_prompts_.end()) {
+        pit->second.last_activity_ms = now_ms;
+    }
+
+    return event;
+}
+
+std::vector<nlohmann::json> AgentManager::get_queued_dialog_events(const std::string& dialog_id) const {
+    std::lock_guard lock(mutex_);
+    std::vector<nlohmann::json> result;
+    auto it = queued_dialog_events_.find(dialog_id);
+    if (it != queued_dialog_events_.end()) {
+        result.reserve(it->second.size());
+        for (const auto& item : it->second) {
+            result.push_back(item.event);
+        }
+    }
+    return result;
+}
+
+bool AgentManager::ack_dialog_event(
+    const std::string& user_id,
+    const std::string& dialog_id,
+    const std::string& event_id
+) {
+    if (dialog_id.empty() || event_id.empty()) return false;
+    std::lock_guard lock(mutex_);
+    auto it = queued_dialog_events_.find(dialog_id);
+    if (it == queued_dialog_events_.end()) return false;
+    auto& queue = it->second;
+    for (auto qit = queue.begin(); qit != queue.end(); ++qit) {
+        if (qit->id == event_id && qit->user_id == user_id) {
+            queue.erase(qit);
+            if (queue.empty()) {
+                queued_dialog_events_.erase(it);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void AgentManager::clear_dialog_events(const std::string& dialog_id) {
+    if (dialog_id.empty()) return;
+    std::lock_guard lock(mutex_);
+    queued_dialog_events_.erase(dialog_id);
+}
+
 } // namespace cme::dialog
