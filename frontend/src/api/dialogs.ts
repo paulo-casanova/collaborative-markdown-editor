@@ -74,7 +74,8 @@ export async function postMessage(
   dialogId: string,
   content: string,
   contextSnapshot?: ContextSnapshot,
-  role: 'user' | 'assistant' = 'user'
+  role: 'user' | 'assistant' = 'user',
+  model?: string
 ): Promise<DialogMessage> {
   return await apiRequest<DialogMessage>(`/api/v1/dialogs/${dialogId}/messages`, {
     method: 'POST',
@@ -82,6 +83,7 @@ export async function postMessage(
       role,
       content,
       context_snapshot: contextSnapshot || {},
+      ...(model ? { model } : {}),
     }),
   });
 }
@@ -160,6 +162,8 @@ export async function fetchAgentStatus(): Promise<AgentStatus> {
       agent_name: '',
       connected_at: null,
       capabilities: [],
+      default_model: null,
+      models: [],
     };
   }
 }

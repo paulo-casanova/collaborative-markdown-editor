@@ -12,6 +12,7 @@ import time
 import socket
 import argparse
 import asyncio
+import threading
 import subprocess
 import inspect
 import shlex
@@ -27,6 +28,74 @@ try:
 except ImportError:
     print("Error: 'websockets' package is required. Install via: pip install websockets", file=sys.stderr)
     sys.exit(1)
+
+KNOWN_PROVIDERS = {"gemini", "anthropic", "openai", "ollama", "command", "cli", "claude", "cmd", "exec", "custom", "echo"}
+
+
+def canonicalize_provider(provider: Optional[str]) -> str:
+    p = (provider or "auto").strip().lower()
+    if p in ("cli", "claude", "cmd", "exec"):
+        return "command"
+    return p
+
+
+def default_model_for_provider(provider: str) -> str:
+    if provider == "gemini":
+        return "gemini-1.5-flash"
+    if provider == "anthropic":
+        return "claude-3-5-sonnet-20241022"
+    if provider == "openai":
+        return "gpt-4o"
+    if provider == "command":
+        return "command-cli"
+    if provider == "echo":
+        return "echo"
+    return "llama3.1"
+
+
+def load_agent_config_file(config_path: str) -> Dict[str, Any]:
+    with open(config_path, "r", encoding="utf-8") as f:
+        raw = f.read()
+    ext = os.path.splitext(config_path)[1].lower()
+    if ext == ".json":
+        data = json.loads(raw)
+    else:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            try:
+                import yaml  # type: ignore
+            except ImportError as exc:
+                raise RuntimeError(
+                    f"Config file '{config_path}' is not JSON and PyYAML is not installed. "
+                    f"Use JSON format or install pyyaml (pip install pyyaml)."
+                ) from exc
+            data = yaml.safe_load(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"Agent config file '{config_path}' must contain a top-level object.")
+    return data
+
+
+def parse_model_spec(spec: str, fallback_provider: str) -> Dict[str, Any]:
+    cleaned = spec.strip()
+    if ":" in cleaned:
+        prefix, rest = cleaned.split(":", 1)
+        if prefix.strip().lower() in KNOWN_PROVIDERS and rest.strip():
+            prov = canonicalize_provider(prefix)
+            model_name = rest.strip()
+            return {
+                "id": f"{prov}:{model_name}",
+                "label": f"{model_name} ({prov})",
+                "provider": prov,
+                "model": model_name,
+            }
+    prov = canonicalize_provider(fallback_provider)
+    return {
+        "id": cleaned,
+        "label": cleaned,
+        "provider": prov,
+        "model": cleaned,
+    }
 
 
 class CMEAgentDaemon:
@@ -47,11 +116,13 @@ class CMEAgentDaemon:
         header_cmd: Optional[str] = None,
         command: Optional[str] = None,
         stream_limit: Optional[int] = None,
+        models: Optional[List[Dict[str, Any]]] = None,
+        default_model: Optional[str] = None,
     ):
         self.server_url = server_url.rstrip("/")
         self.token = token or ""
         self.agent_name = agent_name
-        self.provider = provider.lower()
+        self.provider = canonicalize_provider(provider)
         self.model = model
         self.api_key = api_key
         self.api_base = api_base
@@ -67,10 +138,8 @@ class CMEAgentDaemon:
         self.running = True
         self.active_tasks: Dict[str, asyncio.Task] = {}
         self.active_processes: Dict[str, asyncio.subprocess.Process] = {}
+        self.active_http_aborts: Dict[str, Any] = {}
 
-        # Canonicalize provider aliases for command-line agent
-        if self.provider in ("cli", "claude", "cmd", "exec"):
-            self.provider = "command"
         if self.command and self.provider == "auto":
             self.provider = "command"
 
@@ -79,16 +148,198 @@ class CMEAgentDaemon:
 
         # Default model selection based on provider
         if not self.model:
-            if self.provider == "gemini":
-                self.model = "gemini-1.5-flash"
-            elif self.provider == "anthropic":
-                self.model = "claude-3-5-sonnet-20241022"
-            elif self.provider == "openai":
-                self.model = "gpt-4o"
-            elif self.provider == "command":
-                self.model = "command-cli"
-            else:
-                self.model = "llama3.1"
+            self.model = default_model_for_provider(self.provider)
+
+        # Build normalized multi-model / multi-provider profiles
+        self.model_profiles: List[Dict[str, Any]] = []
+        self.default_model_id: str = ""
+        self._init_model_profiles(models, default_model)
+
+    def _init_model_profiles(
+        self,
+        raw_models: Optional[List[Dict[str, Any]]],
+        default_model: Optional[str],
+    ) -> None:
+        detected_default_provider = self._detect_provider()
+        profiles: List[Dict[str, Any]] = []
+        seen_ids = set()
+
+        if raw_models:
+            for item in raw_models:
+                if not isinstance(item, dict):
+                    continue
+                raw_prov = item.get("provider") or detected_default_provider
+                prov = canonicalize_provider(raw_prov)
+                if prov == "auto":
+                    prov = detected_default_provider
+                model_val = item.get("model") or item.get("id") or default_model_for_provider(prov)
+                prof_id = str(item.get("id") or model_val).strip()
+                if not prof_id or prof_id in seen_ids:
+                    continue
+                seen_ids.add(prof_id)
+                label = str(item.get("label") or prof_id).strip()
+                cmd = item.get("command") or item.get("cmd")
+                if not cmd and prov == "command":
+                    cmd = self.command or "claude -p --output-format stream-json --verbose"
+                profiles.append({
+                    "id": prof_id,
+                    "label": label,
+                    "provider": prov,
+                    "model": str(model_val),
+                    "command": cmd,
+                    "api_key": item.get("api_key"),
+                    "api_key_env": item.get("api_key_env"),
+                    "api_base": item.get("api_base") or item.get("base_url") or self.api_base,
+                    "ollama_host": (item.get("ollama_host") or self.ollama_host).rstrip("/"),
+                    "description": item.get("description") or "",
+                })
+
+        if not profiles:
+            eff_prov = detected_default_provider
+            eff_model = self.model or default_model_for_provider(eff_prov)
+            profiles.append({
+                "id": eff_model,
+                "label": eff_model,
+                "provider": eff_prov,
+                "model": eff_model,
+                "command": self.command if eff_prov == "command" else None,
+                "api_key": self.api_key,
+                "api_key_env": None,
+                "api_base": self.api_base,
+                "ollama_host": self.ollama_host,
+                "description": "",
+            })
+
+        self.model_profiles = profiles
+        if default_model and any(p["id"] == default_model for p in profiles):
+            self.default_model_id = default_model
+        elif default_model and any(p["model"] == default_model for p in profiles):
+            self.default_model_id = next(p["id"] for p in profiles if p["model"] == default_model)
+        else:
+            self.default_model_id = profiles[0]["id"]
+
+    def get_public_models(self) -> List[Dict[str, Any]]:
+        """Returns safe model metadata suitable for exposing to the CME server and UI."""
+        out: List[Dict[str, Any]] = []
+        for p in self.model_profiles:
+            entry: Dict[str, Any] = {
+                "id": p["id"],
+                "label": p["label"],
+                "provider": p["provider"],
+            }
+            if p.get("description"):
+                entry["description"] = p["description"]
+            out.append(entry)
+        return out
+
+    def resolve_model_profile(self, requested_model: Optional[str] = None) -> Dict[str, Any]:
+        """Resolves a requested model ID/name to a configured profile, falling back to default."""
+        if requested_model:
+            req = str(requested_model).strip()
+            for p in self.model_profiles:
+                if p["id"] == req:
+                    return p
+            for p in self.model_profiles:
+                if p.get("model") == req:
+                    return p
+        for p in self.model_profiles:
+            if p["id"] == self.default_model_id:
+                return p
+        return self.model_profiles[0]
+
+    def _get_profile_api_key(self, profile: Dict[str, Any]) -> Optional[str]:
+        if profile.get("api_key"):
+            return profile["api_key"]
+        env_var = profile.get("api_key_env")
+        if env_var and os.environ.get(env_var):
+            return os.environ.get(env_var)
+        return self._get_api_key(profile.get("provider", ""))
+
+    def _build_prompt_complete_event(
+        self, dialog_id: str, content: str, profile: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return {
+            "type": "prompt_complete",
+            "dialog_id": dialog_id,
+            "content": content,
+            "model": profile["id"],
+            "context_snapshot": {
+                "model": profile["id"],
+                "model_label": profile["label"],
+                "provider": profile["provider"],
+            },
+        }
+
+    async def _iter_http_stream_lines(self, req: urllib.request.Request, dialog_id: str):
+        """
+        Streams lines from a synchronous urllib HTTP request in a background thread
+        so multiple conversations execute concurrently without blocking the asyncio loop,
+        and abort immediately when cancelled via stop_prompt.
+        """
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        stop_event = threading.Event()
+        resp_holder: Dict[str, Any] = {"resp": None}
+
+        def _abort():
+            if stop_event.is_set():
+                return
+            stop_event.set()
+            # Unblock the asyncio consumer immediately
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+            except Exception:
+                pass
+            # Shut down the underlying raw socket (non-blocking) to interrupt recv() in the worker thread
+            r = resp_holder.get("resp")
+            if r is not None:
+                try:
+                    fp = getattr(r, "fp", None)
+                    raw = getattr(fp, "raw", None)
+                    sock = getattr(raw, "_sock", None)
+                    if sock is not None:
+                        sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+
+        self.active_http_aborts[dialog_id] = _abort
+
+        def _worker():
+            try:
+                with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:
+                    resp_holder["resp"] = resp
+                    for raw_line in resp:
+                        if stop_event.is_set():
+                            break
+                        loop.call_soon_threadsafe(queue.put_nowait, ("line", raw_line))
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+            except Exception as exc:
+                if not stop_event.is_set():
+                    loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+                else:
+                    loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+            finally:
+                resp_holder["resp"] = None
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+
+        try:
+            while True:
+                kind, payload = await queue.get()
+                if kind == "line":
+                    yield payload
+                elif kind == "error":
+                    raise payload
+                elif kind == "done":
+                    break
+        except asyncio.CancelledError:
+            _abort()
+            raise
+        finally:
+            stop_event.set()
+            if self.active_http_aborts.get(dialog_id) is _abort:
+                self.active_http_aborts.pop(dialog_id, None)
 
     def _detect_provider(self) -> str:
         if self.provider in ("cli", "claude", "cmd", "exec"):
@@ -387,6 +638,17 @@ class CMEAgentDaemon:
 
                             if msg_type == "agent_ack":
                                 print(f"[AGENT] Handshake acknowledged by server: version={data.get('server_version')}")
+                                cap_payload = {
+                                    "type": "agent_capabilities",
+                                    "default_model": self.default_model_id,
+                                    "models": self.get_public_models(),
+                                    "capabilities": sorted(self.allowed_tools),
+                                }
+                                await ws.send(json.dumps(cap_payload))
+                                print(
+                                    f"[AGENT] Advertised {len(self.model_profiles)} model profile(s) "
+                                    f"(default: {self.default_model_id})"
+                                )
                             elif msg_type == "ping":
                                 await ws.send(json.dumps({"type": "pong"}))
                             elif msg_type == "prompt_request":
@@ -425,7 +687,15 @@ class CMEAgentDaemon:
     async def _stop_dialog_prompt(self, ws, dialog_id: str):
         if not dialog_id:
             return
-        # 1. Terminate or kill running child process for this dialog
+        # 1a. Abort any in-flight HTTP stream for this dialog
+        abort_fn = self.active_http_aborts.pop(dialog_id, None)
+        if abort_fn is not None:
+            try:
+                abort_fn()
+            except Exception:
+                pass
+
+        # 1b. Terminate or kill running child process for this dialog
         proc = self.active_processes.pop(dialog_id, None)
         if proc:
             try:
@@ -665,10 +935,14 @@ class CMEAgentDaemon:
         prompt = request.get("prompt", "")
         history = request.get("dialog_history", [])
         context = request.get("context", {})
+        requested_model = request.get("model") or (context.get("model") if isinstance(context, dict) else None)
+        profile = self.resolve_model_profile(requested_model)
+        active_prov = profile["provider"]
 
-        print(f"\n[PROMPT] Received request for dialog {dialog_id[:8]}...: '{prompt[:60]}'")
-
-        active_prov = self._detect_provider()
+        print(
+            f"\n[PROMPT] Received request for dialog {dialog_id[:8]}... "
+            f"[profile={profile['id']}, provider={active_prov}]: '{prompt[:60]}'"
+        )
 
         # Emit tool notice if context mentions local repo or files
         if "git" in self.allowed_tools and any(w in prompt.lower() for w in ["git", "commit", "branch", "diff", "log"]):
@@ -682,17 +956,17 @@ class CMEAgentDaemon:
 
         try:
             if active_prov == "gemini":
-                await self._stream_gemini(ws, dialog_id, prompt, history, context)
+                await self._stream_gemini(ws, dialog_id, prompt, history, context, profile)
             elif active_prov == "ollama":
-                await self._stream_ollama(ws, dialog_id, prompt, history, context)
-            elif active_prov in ("openai", "custom") or self.api_base:
-                await self._stream_openai_compatible(ws, dialog_id, prompt, history, context)
+                await self._stream_ollama(ws, dialog_id, prompt, history, context, profile)
+            elif active_prov in ("openai", "custom") or profile.get("api_base"):
+                await self._stream_openai_compatible(ws, dialog_id, prompt, history, context, profile)
             elif active_prov == "anthropic":
-                await self._stream_anthropic(ws, dialog_id, prompt, history, context)
+                await self._stream_anthropic(ws, dialog_id, prompt, history, context, profile)
             elif active_prov == "command":
-                await self._stream_command(ws, dialog_id, prompt, history, context)
+                await self._stream_command(ws, dialog_id, prompt, history, context, profile)
             else:
-                await self._stream_echo(ws, dialog_id, prompt, history, context)
+                await self._stream_echo(ws, dialog_id, prompt, history, context, profile)
         except asyncio.CancelledError:
             print(f"[AGENT] Prompt execution cancelled for dialog {dialog_id[:8]}")
             raise
@@ -700,15 +974,25 @@ class CMEAgentDaemon:
             print(f"[AGENT] Prompt execution error for dialog {dialog_id[:8]}: {e}", file=sys.stderr)
         finally:
             self.active_processes.pop(dialog_id, None)
+            self.active_http_aborts.pop(dialog_id, None)
 
-    async def _stream_gemini(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
-        api_key = self._get_api_key("gemini")
+    async def _stream_gemini(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
+        api_key = self._get_profile_api_key(prof)
         if not api_key:
             print("[WARN] No GEMINI_API_KEY found. Falling back to local responder.", file=sys.stderr)
-            await self._stream_echo(ws, dialog_id, prompt, history, context)
+            await self._stream_echo(ws, dialog_id, prompt, history, context, prof)
             return
 
-        model_name = self.model or "gemini-1.5-flash"
+        model_name = prof.get("model") or self.model or "gemini-1.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?key={api_key}&alt=sse"
 
         # Build contents from history and context
@@ -745,37 +1029,34 @@ class CMEAgentDaemon:
             )
 
             full_content = ""
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:
-                for line in resp:
-                    decoded = line.decode("utf-8").strip()
-                    if decoded.startswith("data: "):
-                        data_str = decoded[6:].strip()
-                        if not data_str:
-                            continue
-                        try:
-                            chunk = json.loads(data_str)
-                            for cand in chunk.get("candidates", []):
-                                for part in cand.get("content", {}).get("parts", []):
-                                    text = part.get("text", "")
-                                    if text:
-                                        full_content += text
-                                        await ws.send(json.dumps({
-                                            "type": "token_stream",
-                                            "dialog_id": dialog_id,
-                                            "delta": text,
-                                        }))
-                        except Exception:
-                            pass
+            async for line in self._iter_http_stream_lines(req, dialog_id):
+                decoded = line.decode("utf-8", errors="replace").strip()
+                if decoded.startswith("data: "):
+                    data_str = decoded[6:].strip()
+                    if not data_str:
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                        for cand in chunk.get("candidates", []):
+                            for part in cand.get("content", {}).get("parts", []):
+                                text = part.get("text", "")
+                                if text:
+                                    full_content += text
+                                    await ws.send(json.dumps({
+                                        "type": "token_stream",
+                                        "dialog_id": dialog_id,
+                                        "delta": text,
+                                    }))
+                    except Exception:
+                        pass
 
             # Dispatch any structured actions (direct edit, suggestions, comments) or diff proposals
             await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-            await ws.send(json.dumps({
-                "type": "prompt_complete",
-                "dialog_id": dialog_id,
-                "content": full_content,
-            }))
+            await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
             print(f"[PROMPT] Completed Gemini response ({len(full_content)} chars)")
+        except asyncio.CancelledError:
+            raise
         except urllib.error.HTTPError as e:
             err_body = ""
             try:
@@ -810,10 +1091,19 @@ class CMEAgentDaemon:
                 "content": error_text,
             }))
 
-    async def _stream_openai_compatible(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
-        api_base = self.api_base or "https://api.openai.com/v1"
-        api_key = self._get_api_key("openai") or "none"
-        model_name = self.model or "gpt-4o"
+    async def _stream_openai_compatible(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
+        api_base = prof.get("api_base") or self.api_base or "https://api.openai.com/v1"
+        api_key = self._get_profile_api_key(prof) or "none"
+        model_name = prof.get("model") or self.model or "gpt-4o"
 
         url = f"{api_base.rstrip('/')}/chat/completions"
 
@@ -848,34 +1138,31 @@ class CMEAgentDaemon:
             )
 
             full_content = ""
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:
-                for line in resp:
-                    decoded = line.decode("utf-8").strip()
-                    if decoded.startswith("data: "):
-                        data_str = decoded[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                            delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
-                            if delta:
-                                full_content += delta
-                                await ws.send(json.dumps({
-                                    "type": "token_stream",
-                                    "dialog_id": dialog_id,
-                                    "delta": delta,
-                                }))
-                        except Exception:
-                            pass
+            async for line in self._iter_http_stream_lines(req, dialog_id):
+                decoded = line.decode("utf-8", errors="replace").strip()
+                if decoded.startswith("data: "):
+                    data_str = decoded[6:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                        delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                        if delta:
+                            full_content += delta
+                            await ws.send(json.dumps({
+                                "type": "token_stream",
+                                "dialog_id": dialog_id,
+                                "delta": delta,
+                            }))
+                    except Exception:
+                        pass
 
             # Dispatch any structured actions (direct edit, suggestions, comments) or diff proposals
             await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-            await ws.send(json.dumps({
-                "type": "prompt_complete",
-                "dialog_id": dialog_id,
-                "content": full_content,
-            }))
+            await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
+        except asyncio.CancelledError:
+            raise
         except urllib.error.HTTPError as e:
             err_body = ""
             try:
@@ -910,50 +1197,58 @@ class CMEAgentDaemon:
                 "content": error_text,
             }))
 
-    async def _stream_ollama(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
+    async def _stream_ollama(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
+        ollama_host = (prof.get("ollama_host") or self.ollama_host).rstrip("/")
+        model_name = prof.get("model") or self.model or "llama3.1"
         try:
             system_instructions = self._build_system_instructions(context)
             payload = {
-                "model": self.model or "llama3.1",
+                "model": model_name,
                 "prompt": prompt,
                 "system": system_instructions,
                 "stream": True,
             }
             req = urllib.request.Request(
-                f"{self.ollama_host}/api/generate",
+                f"{ollama_host}/api/generate",
                 data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST"
             )
 
             full_content = ""
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:
-                for line in resp:
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line.decode("utf-8"))
-                        token = chunk.get("response", "")
-                        if token:
-                            full_content += token
-                            await ws.send(json.dumps({
-                                "type": "token_stream",
-                                "dialog_id": dialog_id,
-                                "delta": token,
-                            }))
-                        if chunk.get("done", False):
-                            break
-                    except Exception:
-                        pass
+            async for line in self._iter_http_stream_lines(req, dialog_id):
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line.decode("utf-8", errors="replace"))
+                    token = chunk.get("response", "")
+                    if token:
+                        full_content += token
+                        await ws.send(json.dumps({
+                            "type": "token_stream",
+                            "dialog_id": dialog_id,
+                            "delta": token,
+                        }))
+                    if chunk.get("done", False):
+                        break
+                except Exception:
+                    pass
 
             # Dispatch any structured actions (direct edit, suggestions, comments) or diff proposals
             await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-            await ws.send(json.dumps({
-                "type": "prompt_complete",
-                "dialog_id": dialog_id,
-                "content": full_content,
-            }))
+            await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             print(f"[AGENT] Ollama generation failed: {e}", file=sys.stderr)
             error_text = f"**Ollama Error:** {e}"
@@ -968,10 +1263,19 @@ class CMEAgentDaemon:
                 "content": error_text,
             }))
 
-    async def _stream_anthropic(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
-        api_key = self._get_api_key("anthropic")
+    async def _stream_anthropic(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
+        api_key = self._get_profile_api_key(prof)
         if not api_key:
-            await self._stream_echo(ws, dialog_id, prompt, history, context)
+            await self._stream_echo(ws, dialog_id, prompt, history, context, prof)
             return
 
         url = "https://api.anthropic.com/v1/messages"
@@ -982,7 +1286,7 @@ class CMEAgentDaemon:
         messages.append({"role": "user", "content": prompt})
 
         payload = {
-            "model": self.model or "claude-3-5-sonnet-20241022",
+            "model": prof.get("model") or self.model or "claude-3-5-sonnet-20241022",
             "system": system_instructions,
             "messages": messages,
             "max_tokens": 4096,
@@ -1002,33 +1306,30 @@ class CMEAgentDaemon:
             )
 
             full_content = ""
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:
-                for line in resp:
-                    decoded = line.decode("utf-8").strip()
-                    if decoded.startswith("data: "):
-                        data_str = decoded[6:].strip()
-                        try:
-                            chunk = json.loads(data_str)
-                            if chunk.get("type") == "content_block_delta":
-                                delta = chunk.get("delta", {}).get("text", "")
-                                if delta:
-                                    full_content += delta
-                                    await ws.send(json.dumps({
-                                        "type": "token_stream",
-                                        "dialog_id": dialog_id,
-                                        "delta": delta,
-                                    }))
-                        except Exception:
-                            pass
+            async for line in self._iter_http_stream_lines(req, dialog_id):
+                decoded = line.decode("utf-8", errors="replace").strip()
+                if decoded.startswith("data: "):
+                    data_str = decoded[6:].strip()
+                    try:
+                        chunk = json.loads(data_str)
+                        if chunk.get("type") == "content_block_delta":
+                            delta = chunk.get("delta", {}).get("text", "")
+                            if delta:
+                                full_content += delta
+                                await ws.send(json.dumps({
+                                    "type": "token_stream",
+                                    "dialog_id": dialog_id,
+                                    "delta": delta,
+                                }))
+                    except Exception:
+                        pass
 
             # Dispatch any structured actions (direct edit, suggestions, comments) or diff proposals
             await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-            await ws.send(json.dumps({
-                "type": "prompt_complete",
-                "dialog_id": dialog_id,
-                "content": full_content,
-            }))
+            await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
+        except asyncio.CancelledError:
+            raise
         except urllib.error.HTTPError as e:
             err_body = ""
             try:
@@ -1063,7 +1364,16 @@ class CMEAgentDaemon:
                 "content": error_text,
             }))
 
-    async def _stream_echo(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
+    async def _stream_echo(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
         doc_path = context.get("document_path") or "document.md"
         doc_title = context.get("document_title") or context.get("document_id") or ""
         selected_text = context.get("selected_text", "")
@@ -1200,15 +1510,22 @@ class CMEAgentDaemon:
         # Dispatch any structured actions or diff proposals
         await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-        await ws.send(json.dumps({
-            "type": "prompt_complete",
-            "dialog_id": dialog_id,
-            "content": full_content,
-        }))
+        await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
         print(f"[PROMPT] Completed response for dialog {dialog_id[:8]}")
 
-    async def _stream_command(self, ws, dialog_id: str, prompt: str, history: List[Any], context: Dict[str, Any]):
-        cmd_template = self.command or "claude -p --output-format stream-json --verbose"
+    async def _stream_command(
+        self,
+        ws,
+        dialog_id: str,
+        prompt: str,
+        history: List[Any],
+        context: Dict[str, Any],
+        profile: Optional[Dict[str, Any]] = None,
+    ):
+        prof = profile or self.resolve_model_profile()
+        cmd_template = prof.get("command") or self.command or "claude -p --output-format stream-json --verbose"
+        if "{model}" in cmd_template:
+            cmd_template = cmd_template.replace("{model}", shlex.quote(prof.get("model") or prof["id"]))
 
         # Build full prompt containing system instructions, context, history, and user request
         system_inst = self._build_system_instructions(context)
@@ -1242,6 +1559,7 @@ class CMEAgentDaemon:
 
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        env["CME_AGENT_MODEL"] = str(prof.get("model") or prof["id"])
         if "NO_COLOR" not in env:
             env["NO_COLOR"] = "1"
 
@@ -1399,11 +1717,7 @@ class CMEAgentDaemon:
             # Dispatch any structured actions (direct edit, suggestions, comments) or diff proposals
             await self._dispatch_actions_and_proposals(ws, dialog_id, context, prompt, full_content)
 
-            await ws.send(json.dumps({
-                "type": "prompt_complete",
-                "dialog_id": dialog_id,
-                "content": full_content,
-            }))
+            await ws.send(json.dumps(self._build_prompt_complete_event(dialog_id, full_content, prof)))
             print(f"[PROMPT] Completed response for dialog {dialog_id[:8]}")
 
         except asyncio.CancelledError:
@@ -1497,7 +1811,20 @@ def main():
         "--model", "-m",
         type=str,
         default=None,
-        help="Model identifier (e.g., gemini-1.5-flash, llama3.1, claude-3-5-sonnet, gpt-4o)"
+        help="Default model identifier (e.g., gemini-1.5-flash, llama3.1, claude-3-5-sonnet, gpt-4o)"
+    )
+    parser.add_argument(
+        "--models",
+        dest="models",
+        action="append",
+        default=[],
+        help="Comma-separated or repeated model specs to expose in CME UI (e.g. 'gemini-2.5-pro,gemini-2.5-flash' or 'gemini:gemini-2.5-flash,anthropic:claude-3-5-sonnet-20241022')"
+    )
+    parser.add_argument(
+        "--config", "-c",
+        type=str,
+        default=None,
+        help="Path to JSON or YAML config file defining multiple provider/model profiles"
     )
     parser.add_argument(
         "--api-key", "-k",
@@ -1538,28 +1865,62 @@ def main():
 
     args = parser.parse_args()
 
+    file_cfg: Dict[str, Any] = {}
+    if args.config:
+        try:
+            file_cfg = load_agent_config_file(args.config)
+        except Exception as e:
+            parser.error(f"Failed to load --config '{args.config}': {e}")
+
+    effective_server = args.server if args.server != "http://localhost:18080" else file_cfg.get("server", args.server)
+    effective_name = args.name if args.name != f"{socket.gethostname()}-agent" else file_cfg.get("name", args.name)
+    effective_provider = args.provider if args.provider != "auto" else file_cfg.get("provider", args.provider)
+    effective_model = args.model or file_cfg.get("default_model") or file_cfg.get("model")
+    effective_command = args.command or file_cfg.get("command")
+    effective_api_base = args.api_base or file_cfg.get("api_base")
+    effective_ollama_host = args.ollama_host if args.ollama_host != "http://localhost:11434" else file_cfg.get("ollama_host", args.ollama_host)
+    effective_workspace = args.workspace or file_cfg.get("workspace")
+    effective_token = args.token or file_cfg.get("token")
+    effective_auth_command = args.auth_command or file_cfg.get("auth_command")
+    effective_header_cmd = args.header_cmd or file_cfg.get("header_cmd")
+    effective_headers = args.headers or file_cfg.get("headers") or []
+
     # Validate that at least one form of authentication is provided
-    if not args.token and not args.auth_command and not args.headers and not args.header_cmd:
+    if not effective_token and not effective_auth_command and not effective_headers and not effective_header_cmd:
         parser.error("One of --token, --auth-command, --header-cmd, or --header (for delegated auth) is required.")
 
-    tools = [t.strip() for t in args.allow_tools.split(",") if t.strip()]
+    raw_tools = file_cfg.get("allow_tools") if (args.allow_tools == "git,grep,filesystem" and "allow_tools" in file_cfg) else args.allow_tools
+    if isinstance(raw_tools, list):
+        tools = [str(t).strip() for t in raw_tools if str(t).strip()]
+    else:
+        tools = [t.strip() for t in str(raw_tools).split(",") if t.strip()]
+
+    configured_models: List[Dict[str, Any]] = []
+    if isinstance(file_cfg.get("models"), list):
+        configured_models.extend(file_cfg["models"])
+    for entry in args.models:
+        for spec in entry.split(","):
+            if spec.strip():
+                configured_models.append(parse_model_spec(spec, effective_provider))
 
     agent = CMEAgentDaemon(
-        server_url=args.server,
-        token=args.token,
-        agent_name=args.name,
-        provider=args.provider,
-        model=args.model,
-        api_key=args.api_key,
-        api_base=args.api_base,
-        ollama_host=args.ollama_host,
+        server_url=effective_server,
+        token=effective_token,
+        agent_name=effective_name,
+        provider=effective_provider,
+        model=effective_model,
+        api_key=args.api_key or file_cfg.get("api_key"),
+        api_base=effective_api_base,
+        ollama_host=effective_ollama_host,
         allowed_tools=tools,
-        workspace_dir=args.workspace,
-        auth_command=args.auth_command,
-        headers=args.headers,
-        header_cmd=args.header_cmd,
-        command=args.command,
+        workspace_dir=effective_workspace,
+        auth_command=effective_auth_command,
+        headers=effective_headers,
+        header_cmd=effective_header_cmd,
+        command=effective_command,
         stream_limit=args.stream_limit,
+        models=configured_models or None,
+        default_model=args.model or file_cfg.get("default_model"),
     )
 
     agent.validate_provider()

@@ -109,13 +109,29 @@ async def main():
         assert ack.get("status") == "connected"
         assert ack.get("agent_name") == "TestLocalAgent"
 
-        # Step 3: Verify agent is now online via REST
+        # Step 2b: Agent advertises multiple models/providers via agent_capabilities
+        print("\n[STEP 2b] Advertising multiple agent models via agent_capabilities...")
+        await agent_ws.send(json.dumps({
+            "type": "agent_capabilities",
+            "default_model": "claude-sonnet",
+            "models": [
+                {"id": "claude-sonnet", "label": "Claude Sonnet", "provider": "anthropic"},
+                {"id": "gemini-flash", "label": "Gemini Flash", "provider": "gemini", "description": "Fast"}
+            ],
+            "capabilities": ["git", "grep"]
+        }))
+        await asyncio.sleep(0.05)
+
+        # Step 3: Verify agent is now online via REST including advertised models
         print("\n[STEP 3] Verifying agent online status via REST...")
         status_code, status_data = http_get(f"{base_url}/api/v1/user/agent/status", token=session_token)
         assert status_code == 200
         assert status_data["online"] is True
         assert status_data["agent_name"] == "TestLocalAgent"
-        print(f"  - Agent status verified: online = True, name = {status_data['agent_name']}")
+        assert status_data.get("default_model") == "claude-sonnet"
+        assert len(status_data.get("models", [])) == 2
+        assert status_data["models"][1]["id"] == "gemini-flash"
+        print(f"  - Agent status verified: online = True, name = {status_data['agent_name']}, models = {len(status_data['models'])}")
 
         # Step 4: Connect Browser UI to Dialog Stream
         print("\n[STEP 4] Connecting UI client to dialog stream...")
@@ -134,6 +150,7 @@ async def main():
                 {
                     "role": "user",
                     "content": prompt_content,
+                    "model": "gemini-flash",
                     "context_snapshot": {
                         "document_id": "doc-test-123",
                         "selected_text": "Phase 2 implementation in progress."
@@ -170,6 +187,7 @@ async def main():
             assert prompt_req.get("type") == "prompt_request"
             assert prompt_req.get("dialog_id") == dialog_id
             assert prompt_req.get("prompt") == prompt_content
+            assert prompt_req.get("model") == "gemini-flash"
             assert prompt_req.get("context", {}).get("document_id") == "doc-test-123"
 
             # Step 8: Agent streams responses
@@ -219,7 +237,8 @@ async def main():
             await agent_ws.send(json.dumps({
                 "type": "prompt_complete",
                 "dialog_id": dialog_id,
-                "content": "Certainly! Here is the summary."
+                "content": "Certainly! Here is the summary.",
+                "model": "gemini-flash"
             }))
 
             # Step 9: Verify browser receives all streamed frames in order
@@ -263,7 +282,8 @@ async def main():
             assert history_data[0]["role"] == "user"
             assert history_data[1]["role"] == "assistant"
             assert history_data[1]["content"] == "Certainly! Here is the summary."
-            print("  - Database persistence confirmed: user and assistant messages present.")
+            assert history_data[1].get("context_snapshot", {}).get("model") == "gemini-flash"
+            print("  - Database persistence confirmed: user and assistant messages (with model metadata) present.")
 
             # Step 11: Agent Ping/Pong test
             print("\n[STEP 11] Testing Agent heartbeat ping/pong...")

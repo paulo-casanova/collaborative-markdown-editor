@@ -22,12 +22,15 @@ import {
   WifiOff,
   WrapText,
   ArrowUp,
+  Cpu,
 } from 'lucide-react';
 import {
   useDialogStore,
   switchDialogWithDocumentContext,
   isBackgroundActionExecuting,
+  resolveSelectedModel,
 } from '../../stores/dialogStore';
+import { LlmBadge } from '../common/LlmBadge';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useReviewStore } from '../../stores/reviewStore';
@@ -96,6 +99,9 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   const generatingStartTime = effectiveStore.generatingStartTime;
   const pendingDialogs = effectiveStore.pendingDialogs || {};
   const unreadCounts = effectiveStore.unreadCounts || {};
+  const selectedModelByDialog = effectiveStore.selectedModelByDialog || {};
+  const defaultSelectedModel = effectiveStore.defaultSelectedModel ?? null;
+  const setSelectedModel = effectiveStore.setSelectedModel;
   const agentStatus = effectiveStore.agentStatus;
   const streamingContent = effectiveStore.streamingContent;
   const activeToolActivity = effectiveStore.activeToolActivity;
@@ -594,6 +600,13 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   }, [agentActions, updateAgentActionStatus, documentId]);
 
   const currentDialog = dialogs.find((d) => d.id === activeDialogId);
+  const availableModels = agentStatus.models || [];
+  const selectedModelId = resolveSelectedModel(
+    agentStatus,
+    selectedModelByDialog,
+    defaultSelectedModel,
+    activeDialogId
+  );
   const isDialogRunning = useCallback(
     (dialogId: string) => Boolean(pendingDialogs[dialogId] || (dialogId === activeDialogId && isGenerating)),
     [pendingDialogs, activeDialogId, isGenerating]
@@ -1162,6 +1175,11 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                     <span className="font-medium text-cme-primary">
                       {agentStatus.agent_name || 'Agent'}
                     </span>
+                    {(m.context_snapshot?.model_label || m.context_snapshot?.model) && (
+                      <LlmBadge
+                        model={String(m.context_snapshot.model_label || m.context_snapshot.model)}
+                      />
+                    )}
                   </>
                 )}
                 <span className="text-[10px]">
@@ -1420,6 +1438,50 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
             <span className="text-[10px] text-cme-text-subtle shrink-0">
               (active document attached)
             </span>
+          </div>
+        )}
+
+        {/* Model / Provider Selector Row */}
+        {activeDialogId && agentStatus.online && availableModels.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-cme-text-muted">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <Cpu className="w-3 h-3 text-cme-primary shrink-0" />
+              {availableModels.length > 1 ? (
+                <select
+                  value={selectedModelId || availableModels[0].id}
+                  onChange={(e) => setSelectedModel(e.target.value, activeDialogId)}
+                  disabled={isSending || isGenerating}
+                  className="flex-1 min-w-0 max-w-full px-2 py-1 text-[11px] bg-cme-bg-base border border-cme-border-base rounded-md text-cme-text-base focus:outline-none focus:ring-1 focus:ring-cme-primary disabled:opacity-50 cursor-pointer truncate"
+                  title="Select AI model / provider for next prompt"
+                  data-testid="agent-model-selector"
+                >
+                  {availableModels.map((m) => {
+                    const showProv =
+                      m.provider &&
+                      !m.label.toLowerCase().includes(`(${m.provider.toLowerCase()})`);
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {showProv ? `${m.label} (${m.provider})` : m.label}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
+                <span
+                  className="px-2 py-0.5 rounded-md bg-cme-bg-base border border-cme-border-base text-[11px] text-cme-text-base truncate"
+                  data-testid="agent-model-badge"
+                  title={`Active model: ${availableModels[0].label}`}
+                >
+                  {availableModels[0].label}
+                  {availableModels[0].provider &&
+                  !availableModels[0].label
+                    .toLowerCase()
+                    .includes(`(${availableModels[0].provider.toLowerCase()})`)
+                    ? ` (${availableModels[0].provider})`
+                    : ''}
+                </span>
+              )}
+            </div>
           </div>
         )}
 

@@ -671,6 +671,23 @@ int main() {
         mgr.clear_dialog_events("dlg-unit-1");
         assert(mgr.get_queued_dialog_events("dlg-unit-1").empty());
 
+        // Unit test multi-model agent capabilities update & sanitization
+        mgr.register_agent(alice_id, reinterpret_cast<void*>(0x1234), "MultiModelAgent");
+        nlohmann::json raw_models = nlohmann::json::array({
+            {{"id", "sonnet"}, {"label", "Claude Sonnet"}, {"provider", "anthropic"}, {"api_key", "MUST_BE_STRIPPED"}},
+            {{"id", "gemini-flash"}, {"label", "Gemini Flash"}, {"provider", "gemini"}, {"description", "Fast"}}
+        });
+        mgr.update_agent_capabilities(alice_id, "sonnet", raw_models, {"git", "grep"});
+        auto agent_info = mgr.get_agent_info(alice_id);
+        assert(agent_info.has_value());
+        assert(agent_info->default_model == "sonnet");
+        assert(agent_info->models.size() == 2);
+        assert(agent_info->models[0]["id"] == "sonnet");
+        assert(!agent_info->models[0].contains("api_key"));
+        assert(agent_info->models[1]["description"] == "Fast");
+        assert(agent_info->capabilities.size() == 2);
+        mgr.unregister_agent(alice_id, reinterpret_cast<void*>(0x1234));
+
         // Verify REST GET /api/v1/dialogs & GET /api/v1/dialogs/:id include last_message_* & is_generating
         nlohmann::json d_body = {{"title", "Metadata Status Thread"}};
         auto create_resp = http_curl("POST", base_url + "/api/v1/dialogs",

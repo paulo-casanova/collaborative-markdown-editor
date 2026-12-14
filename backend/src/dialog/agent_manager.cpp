@@ -39,6 +39,47 @@ std::string AgentManager::get_agent_name(const std::string& user_id) const {
     return "";
 }
 
+void AgentManager::update_agent_capabilities(
+    const std::string& user_id,
+    const std::string& default_model,
+    const nlohmann::json& models,
+    const std::vector<std::string>& capabilities
+) {
+    std::lock_guard lock(mutex_);
+    auto it = agents_.find(user_id);
+    if (it == agents_.end()) return;
+
+    it->second.default_model = default_model;
+    nlohmann::json sanitized = nlohmann::json::array();
+    if (models.is_array()) {
+        for (const auto& item : models) {
+            if (!item.is_object()) continue;
+            std::string id = item.value("id", "");
+            if (id.empty()) continue;
+            nlohmann::json entry = {
+                {"id", id},
+                {"label", item.value("label", id)},
+                {"provider", item.value("provider", "")}
+            };
+            if (item.contains("description") && item["description"].is_string()) {
+                entry["description"] = item["description"].get<std::string>();
+            }
+            sanitized.push_back(std::move(entry));
+        }
+    }
+    it->second.models = std::move(sanitized);
+    it->second.capabilities = capabilities;
+}
+
+std::optional<AgentConnectionInfo> AgentManager::get_agent_info(const std::string& user_id) const {
+    std::lock_guard lock(mutex_);
+    auto it = agents_.find(user_id);
+    if (it != agents_.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
 size_t AgentManager::active_agent_count() const {
     std::lock_guard lock(mutex_);
     return agents_.size();

@@ -5838,6 +5838,7 @@ Result<void> Server::start() {
             const auto& user = auth_res.value().value();
             std::string role = "user";
             std::string content;
+            std::string requested_model;
             nlohmann::json context_snapshot = nlohmann::json::object();
             try {
                 auto j = nlohmann::json::parse(*body);
@@ -5849,6 +5850,11 @@ Result<void> Server::start() {
                 }
                 if (j.contains("context_snapshot") && j["context_snapshot"].is_object()) {
                     context_snapshot = j["context_snapshot"];
+                }
+                if (j.contains("model") && j["model"].is_string()) {
+                    requested_model = j["model"].get<std::string>();
+                } else if (context_snapshot.contains("model") && context_snapshot["model"].is_string()) {
+                    requested_model = context_snapshot["model"].get<std::string>();
                 }
             } catch (...) {}
 
@@ -5890,6 +5896,9 @@ Result<void> Server::start() {
                     {"dialog_history", hist_arr},
                     {"context", context_snapshot}
                 };
+                if (!requested_model.empty()) {
+                    prompt_req["model"] = requested_model;
+                }
                 agent_manager_->send_to_agent(user.user_id, prompt_req.dump());
             }
 
@@ -6245,13 +6254,22 @@ Result<void> Server::start() {
     auto handle_agent_status = [this, authenticate_user](auto *res, auto *req) {
         auto user = authenticate_user(req, res);
         if (!user) return;
-        bool online = agent_manager_ ? agent_manager_->is_agent_online(user->user_id) : false;
+        auto info_opt = agent_manager_ ? agent_manager_->get_agent_info(user->user_id) : std::nullopt;
+        bool online = info_opt.has_value();
         nlohmann::json out = {
             {"online", online},
-            {"user_id", user->user_id}
+            {"user_id", user->user_id},
+            {"capabilities", nlohmann::json::array()},
+            {"default_model", nullptr},
+            {"models", nlohmann::json::array()}
         };
-        if (online && agent_manager_) {
-            out["agent_name"] = agent_manager_->get_agent_name(user->user_id);
+        if (online) {
+            out["agent_name"] = info_opt->agent_name;
+            out["capabilities"] = info_opt->capabilities;
+            out["default_model"] = info_opt->default_model.empty()
+                ? nlohmann::json(nullptr)
+                : nlohmann::json(info_opt->default_model);
+            out["models"] = info_opt->models;
         }
         send_json(res, "200 OK", out);
     };
@@ -6914,6 +6932,35 @@ Result<void> Server::start() {
                     std::string type = j.value("type", "");
                     if (type == "ping") {
                         ws->send("{\"type\":\"pong\"}", uWS::OpCode::TEXT);
+                    } else if (type == "agent_capabilities") {
+                        if (agent_manager_) {
+                            std::string def_model = j.value("default_model", "");
+                            nlohmann::json models_arr = j.contains("models") && j["models"].is_array()
+                                ? j["models"]
+                                : nlohmann::json::array();
+                            std::vector<std::string> caps;
+                            if (j.contains("capabilities") && j["capabilities"].is_array()) {
+                                for (const auto& c : j["capabilities"]) {
+                                    if (c.is_string()) caps.push_back(c.get<std::string>());
+                                }
+                            }
+                            agent_manager_->update_agent_capabilities(data->user_id, def_model, models_arr, caps);
+                            auto updated_info = agent_manager_->get_agent_info(data->user_id);
+                            if (updated_info.has_value()) {
+                                nlohmann::json status_evt = {
+                                    {"type", "agent_status"},
+                                    {"online", true},
+                                    {"agent_name", updated_info->agent_name},
+                                    {"user_id", data->user_id},
+                                    {"capabilities", updated_info->capabilities},
+                                    {"default_model", updated_info->default_model.empty()
+                                        ? nlohmann::json(nullptr)
+                                        : nlohmann::json(updated_info->default_model)},
+                                    {"models", updated_info->models}
+                                };
+                                agent_manager_->send_to_user(data->user_id, status_evt.dump());
+                            }
+                        }
                     } else if (type == "token_stream" || type == "tool_activity") {
                         std::string dialog_id = j.value("dialog_id", "");
                         if (!dialog_id.empty() && agent_manager_) {
@@ -6942,6 +6989,12 @@ Result<void> Server::start() {
                         }
                         std::string content = j.value("content", "");
                         nlohmann::json ctx = j.value("context_snapshot", nlohmann::json::object());
+                        if (!ctx.is_object()) {
+                            ctx = nlohmann::json::object();
+                        }
+                        if (j.contains("model") && j["model"].is_string() && !ctx.contains("model")) {
+                            ctx["model"] = j["model"].get<std::string>();
+                        }
                         nlohmann::json complete_event = j;
                         std::string saved_msg_id;
                         std::string saved_msg_at;

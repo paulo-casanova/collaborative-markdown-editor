@@ -49,6 +49,73 @@ export interface LastSeenDialogInfo {
 }
 
 const LAST_SEEN_STORAGE_KEY = 'cme_dialog_last_seen_v1';
+const MODEL_PREFS_STORAGE_KEY = 'cme_dialog_model_prefs_v1';
+
+interface StoredModelPrefs {
+  defaultSelectedModel: string | null;
+  selectedModelByDialog: Record<string, string>;
+}
+
+const loadModelPrefsStorage = (): StoredModelPrefs => {
+  if (typeof localStorage === 'undefined') {
+    return { defaultSelectedModel: null, selectedModelByDialog: {} };
+  }
+  try {
+    const raw = localStorage.getItem(MODEL_PREFS_STORAGE_KEY);
+    if (!raw) return { defaultSelectedModel: null, selectedModelByDialog: {} };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        defaultSelectedModel:
+          typeof parsed.defaultSelectedModel === 'string' ? parsed.defaultSelectedModel : null,
+        selectedModelByDialog:
+          parsed.selectedModelByDialog && typeof parsed.selectedModelByDialog === 'object'
+            ? (parsed.selectedModelByDialog as Record<string, string>)
+            : {},
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { defaultSelectedModel: null, selectedModelByDialog: {} };
+};
+
+const saveModelPrefsStorage = (prefs: StoredModelPrefs): void => {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(MODEL_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const resolveSelectedModel = (
+  agentStatus: AgentStatus,
+  selectedModelByDialog: Record<string, string>,
+  defaultSelectedModel: string | null,
+  dialogId?: string | null
+): string | undefined => {
+  const models = agentStatus.models || [];
+  if (models.length === 0) {
+    return (
+      (dialogId ? selectedModelByDialog[dialogId] : undefined) ||
+      defaultSelectedModel ||
+      agentStatus.default_model ||
+      undefined
+    );
+  }
+  const validIds = new Set(models.map((m) => m.id));
+  if (dialogId && selectedModelByDialog[dialogId] && validIds.has(selectedModelByDialog[dialogId])) {
+    return selectedModelByDialog[dialogId];
+  }
+  if (defaultSelectedModel && validIds.has(defaultSelectedModel)) {
+    return defaultSelectedModel;
+  }
+  if (agentStatus.default_model && validIds.has(agentStatus.default_model)) {
+    return agentStatus.default_model;
+  }
+  return models[0].id;
+};
 
 const parseTimestampMs = (iso?: string | null): number | undefined => {
   if (!iso) return undefined;
@@ -484,6 +551,8 @@ interface DialogState {
   pendingDialogs: Record<string, PendingDialogState>;
   unreadCounts: Record<string, number>;
   lastSeenByDialog: Record<string, LastSeenDialogInfo>;
+  selectedModelByDialog: Record<string, string>;
+  defaultSelectedModel: string | null;
   agentStatus: AgentStatus;
   streamingContent: string;
   activeToolActivity: { tool: string; status: string } | null;
@@ -504,7 +573,8 @@ interface DialogState {
   createAndSelectDialog: (title?: string, docIdToPersist?: string) => Promise<Dialog>;
   renameDialog: (dialogId: string, newTitle: string) => Promise<void>;
   deleteDialog: (dialogId: string) => Promise<void>;
-  sendMessage: (content: string, overrideSnapshot?: ContextSnapshot) => Promise<void>;
+  sendMessage: (content: string, overrideSnapshot?: ContextSnapshot, overrideModel?: string) => Promise<void>;
+  setSelectedModel: (modelId: string, dialogId?: string) => void;
   reconcileMessages: (dialogId: string) => Promise<void>;
   loadEarlierMessages: () => Promise<void>;
   loadAllEarlierMessages: () => Promise<void>;
@@ -542,11 +612,15 @@ export const useDialogStore = create<DialogState>((set, get) => ({
   pendingDialogs: {},
   unreadCounts: {},
   lastSeenByDialog: loadLastSeenStorage(),
+  selectedModelByDialog: loadModelPrefsStorage().selectedModelByDialog,
+  defaultSelectedModel: loadModelPrefsStorage().defaultSelectedModel,
   agentStatus: {
     online: false,
     agent_name: '',
     connected_at: null,
     capabilities: [],
+    default_model: null,
+    models: [],
   },
   streamingContent: '',
   activeToolActivity: null,
@@ -914,12 +988,44 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, overrideSnapshot?: ContextSnapshot) => {
+  setSelectedModel: (modelId: string, dialogId?: string) => {
+    const trimmed = (modelId || '').trim();
+    if (!trimmed) return;
+    set((state) => {
+      const targetId = dialogId ?? state.activeDialogId;
+      const nextByDialog = targetId
+        ? { ...state.selectedModelByDialog, [targetId]: trimmed }
+        : state.selectedModelByDialog;
+      saveModelPrefsStorage({
+        defaultSelectedModel: trimmed,
+        selectedModelByDialog: nextByDialog,
+      });
+      return {
+        defaultSelectedModel: trimmed,
+        selectedModelByDialog: nextByDialog,
+      };
+    });
+  },
+
+  sendMessage: async (content: string, overrideSnapshot?: ContextSnapshot, overrideModel?: string) => {
     const activeId = get().activeDialogId;
     if (!activeId || !content.trim()) return;
 
-    const snapshot = overrideSnapshot || get().contextSnapshot || undefined;
-    const isOnline = get().agentStatus.online;
+    const currentState = get();
+    const effectiveModel =
+      overrideModel ??
+      resolveSelectedModel(
+        currentState.agentStatus,
+        currentState.selectedModelByDialog,
+        currentState.defaultSelectedModel,
+        activeId
+      );
+    const baseSnapshot = overrideSnapshot || currentState.contextSnapshot || undefined;
+    const snapshot =
+      effectiveModel && baseSnapshot
+        ? { ...baseSnapshot, model: effectiveModel }
+        : baseSnapshot;
+    const isOnline = currentState.agentStatus.online;
     const tempId = `temp-user-${Date.now()}`;
     const optimisticMsg: DialogMessage = {
       id: tempId,
@@ -966,7 +1072,9 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     }
 
     try {
-      const msg = await dialogApi.postMessage(activeId, content, snapshot, 'user');
+      const msg = effectiveModel
+        ? await dialogApi.postMessage(activeId, content, snapshot, 'user', effectiveModel)
+        : await dialogApi.postMessage(activeId, content, snapshot, 'user');
       set((state) => {
         const filtered = state.messages.filter(
           (m) => m.id !== tempId && m.id !== msg.id
@@ -1740,12 +1848,31 @@ export const useDialogStore = create<DialogState>((set, get) => ({
           } else if (type === 'agent_status') {
             const online = Boolean(data.online);
             set((state) => {
+              const incomingModels = Array.isArray(data.models)
+                ? data.models
+                : online
+                ? state.agentStatus.models || []
+                : [];
+              const incomingDefaultModel =
+                typeof data.default_model === 'string'
+                  ? data.default_model
+                  : data.default_model === null
+                  ? null
+                  : online
+                  ? state.agentStatus.default_model ?? null
+                  : null;
               const updates: Partial<DialogState> = {
                 agentStatus: {
                   online,
                   agent_name: data.agent_name || (online ? 'Local Agent' : ''),
                   connected_at: online ? (data.connected_at || new Date().toISOString()) : null,
-                  capabilities: data.capabilities || [],
+                  capabilities: Array.isArray(data.capabilities)
+                    ? data.capabilities
+                    : online
+                    ? state.agentStatus.capabilities || []
+                    : [],
+                  default_model: incomingDefaultModel,
+                  models: incomingModels,
                 },
               };
               if (!online) {

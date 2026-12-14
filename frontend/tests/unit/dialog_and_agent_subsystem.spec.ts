@@ -37,11 +37,15 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
       pendingDialogs: {},
       unreadCounts: {},
       lastSeenByDialog: {},
+      selectedModelByDialog: {},
+      defaultSelectedModel: null,
       agentStatus: {
         online: false,
         agent_name: '',
         connected_at: null,
         capabilities: [],
+        default_model: null,
+        models: [],
       },
       streamingContent: '',
       activeToolActivity: null,
@@ -2222,5 +2226,104 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
       (globalThis as any).window = origWindow;
       (globalThis as any).WebSocket = origWS;
     }
+  });
+
+  it('supports switching models per dialog and sends selected model in postMessage', async () => {
+    useDialogStore.setState({
+      activeDialogId: 'dlg-1',
+      dialogs: [
+        { id: 'dlg-1', user_id: 'u-1', title: 'Chat 1', created_at: '', updated_at: '' },
+        { id: 'dlg-2', user_id: 'u-1', title: 'Chat 2', created_at: '', updated_at: '' },
+      ],
+      agentStatus: {
+        online: true,
+        agent_name: 'MultiAgent',
+        connected_at: new Date().toISOString(),
+        capabilities: ['git'],
+        default_model: 'sonnet',
+        models: [
+          { id: 'sonnet', label: 'Claude Sonnet', provider: 'anthropic' },
+          { id: 'gemini-flash', label: 'Gemini Flash', provider: 'gemini' },
+          { id: 'llama3', label: 'Llama 3.1', provider: 'ollama' },
+        ],
+      },
+    });
+
+    const postSpy = vi.spyOn(dialogApi, 'postMessage').mockResolvedValue({
+      id: 'm-1',
+      dialog_id: 'dlg-1',
+      user_id: 'u-1',
+      role: 'user',
+      content: 'Hi',
+      created_at: new Date().toISOString(),
+      agent_dispatched: false,
+    });
+
+    // Default model ('sonnet') is sent when none explicitly picked yet
+    await useDialogStore.getState().sendMessage('Hi');
+    expect(postSpy).toHaveBeenLastCalledWith('dlg-1', 'Hi', undefined, 'user', 'sonnet');
+
+    // Switch Chat 1 to 'gemini-flash'
+    useDialogStore.getState().setSelectedModel('gemini-flash', 'dlg-1');
+    await useDialogStore.getState().sendMessage('Use gemini');
+    expect(postSpy).toHaveBeenLastCalledWith('dlg-1', 'Use gemini', undefined, 'user', 'gemini-flash');
+
+    // Switch Chat 2 to 'llama3' without overwriting Chat 1's selection
+    useDialogStore.getState().setSelectedModel('llama3', 'dlg-2');
+    expect(useDialogStore.getState().selectedModelByDialog['dlg-1']).toBe('gemini-flash');
+    expect(useDialogStore.getState().selectedModelByDialog['dlg-2']).toBe('llama3');
+  });
+
+  it('renders model selector dropdown when multiple models are advertised and LlmBadge on assistant replies', () => {
+    useDialogStore.setState({
+      activeDialogId: 'dlg-multi-ui',
+      dialogs: [{ id: 'dlg-multi-ui', user_id: 'u-1', title: 'Model UI Chat', created_at: '', updated_at: '' }],
+      messages: [
+        {
+          id: 'm-reply',
+          dialog_id: 'dlg-multi-ui',
+          user_id: '',
+          role: 'assistant',
+          content: 'Answer from Gemini',
+          context_snapshot: { model: 'gemini-flash', model_label: 'Gemini Flash', provider: 'gemini' },
+          created_at: new Date().toISOString(),
+        },
+      ],
+      agentStatus: {
+        online: true,
+        agent_name: 'MultiAgent',
+        connected_at: new Date().toISOString(),
+        capabilities: [],
+        default_model: 'sonnet',
+        models: [
+          { id: 'sonnet', label: 'Claude Sonnet', provider: 'anthropic' },
+          { id: 'gemini-flash', label: 'Gemini Flash', provider: 'gemini' },
+        ],
+      },
+      selectedModelByDialog: { 'dlg-multi-ui': 'gemini-flash' },
+    });
+
+    const html = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(html).toContain('data-testid="agent-model-selector"');
+    expect(html).toContain('Claude Sonnet (anthropic)');
+    expect(html).toContain('Gemini Flash (gemini)');
+    // Assistant message header shows the model badge
+    expect(html).toContain('Gemini Flash');
+
+    // Single-model agent renders static badge instead of dropdown
+    useDialogStore.setState({
+      agentStatus: {
+        online: true,
+        agent_name: 'SingleAgent',
+        connected_at: new Date().toISOString(),
+        capabilities: [],
+        default_model: 'llama3',
+        models: [{ id: 'llama3', label: 'Llama 3.1', provider: 'ollama' }],
+      },
+    });
+    const htmlSingle = renderToStaticMarkup(React.createElement(DialogSidecar, {}));
+    expect(htmlSingle).not.toContain('data-testid="agent-model-selector"');
+    expect(htmlSingle).toContain('data-testid="agent-model-badge"');
+    expect(htmlSingle).toContain('Llama 3.1 (ollama)');
   });
 });

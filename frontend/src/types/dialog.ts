@@ -48,11 +48,20 @@ export interface DialogMessage {
   generating_started_at?: number | null;
 }
 
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  provider?: string;
+  description?: string;
+}
+
 export interface AgentStatus {
   online: boolean;
   agent_name: string;
   connected_at: string | null;
   capabilities: string[];
+  default_model?: string | null;
+  models?: AgentModelOption[];
 }
 
 export interface AgentTokenRecord {

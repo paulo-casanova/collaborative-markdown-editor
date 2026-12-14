@@ -26,6 +26,9 @@ struct AgentConnectionInfo {
     void* ws{nullptr};
     std::string agent_name{"Default Local Agent"};
     std::chrono::system_clock::time_point connected_at{std::chrono::system_clock::now()};
+    std::string default_model;
+    nlohmann::json models = nlohmann::json::array();
+    std::vector<std::string> capabilities;
 };
 
 /**
@@ -85,6 +88,21 @@ public:
      * @brief Returns the name of the active agent for a user, or empty string.
      */
     [[nodiscard]] std::string get_agent_name(const std::string& user_id) const;
+
+    /**
+     * @brief Updates advertised models and capabilities for a user's active local agent.
+     */
+    void update_agent_capabilities(
+        const std::string& user_id,
+        const std::string& default_model,
+        const nlohmann::json& models,
+        const std::vector<std::string>& capabilities
+    );
+
+    /**
+     * @brief Returns a snapshot of the active agent connection info for a user, if online.
+     */
+    [[nodiscard]] std::optional<AgentConnectionInfo> get_agent_info(const std::string& user_id) const;
 
     /**
      * @brief Returns total count of currently connected agents.
