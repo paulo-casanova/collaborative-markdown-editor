@@ -23,7 +23,7 @@ import {
   WrapText,
   ArrowUp,
 } from 'lucide-react';
-import { useDialogStore } from '../../stores/dialogStore';
+import { useDialogStore, switchDialogWithDocumentContext } from '../../stores/dialogStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useReviewStore } from '../../stores/reviewStore';
@@ -31,7 +31,7 @@ import * as reviewApi from '../../api/reviews';
 import { createQuoteSelector } from '../../review/textAnchoring';
 import { DiffProposalCard } from './DiffProposalCard';
 import { AgentActionCard } from './AgentActionCard';
-import { ContextSnapshot } from '../../types/dialog';
+import { ContextSnapshot, DialogDocumentTarget } from '../../types/dialog';
 import { parseMarkdownToHtml } from '../../utils/markdownToHtml';
 
 interface DialogSidecarProps {
@@ -43,6 +43,7 @@ interface DialogSidecarProps {
   onApplyReplacement?: (orig: string, rep: string, anchor?: any) => Promise<boolean | void> | boolean | void;
   onReviewAction?: (actionType: string, payload: any) => void;
   onJumpToEdit?: (action: any) => void;
+  onNavigateToDocument?: (target: DialogDocumentTarget) => void;
   initialDropdownOpen?: boolean;
 }
 
@@ -64,6 +65,7 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   onApplyReplacement,
   onReviewAction,
   onJumpToEdit,
+  onNavigateToDocument,
   initialDropdownOpen = false,
 }) => {
   const {
@@ -98,7 +100,6 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
   const contextSnapshot = effectiveStore.contextSnapshot;
   const clearContextSnapshot = effectiveStore.clearContextSnapshot;
   const loadDialogs = effectiveStore.loadDialogs;
-  const selectDialog = effectiveStore.selectDialog;
   const createAndSelectDialog = effectiveStore.createAndSelectDialog;
   const renameDialog = effectiveStore.renameDialog;
   const deleteDialog = effectiveStore.deleteDialog;
@@ -210,6 +211,17 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
       setIsCreatingNew(false);
     }
   };
+
+  const handleSwitchDialog = useCallback(
+    async (targetDialogId: string) => {
+      await switchDialogWithDocumentContext(targetDialogId, {
+        currentDocumentId: documentId,
+        currentDocumentPath: documentPath,
+        onNavigateToDocument,
+      });
+    },
+    [documentId, documentPath, onNavigateToDocument]
+  );
 
   useEffect(() => {
     void loadDialogs();
@@ -758,8 +770,8 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                       key={d.id}
                       onClick={async () => {
                         if (editingDialogId === d.id) return;
-                        await selectDialog(d.id, documentId);
                         setDropdownOpen(false);
+                        await handleSwitchDialog(d.id);
                       }}
                       className={`flex items-center justify-between px-2.5 py-1.5 text-xs cursor-pointer hover:bg-cme-bg-hover transition-colors ${
                         d.id === activeDialogId
@@ -810,7 +822,12 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                                 data-testid={`dialog-unread-dot-${d.id}`}
                               />
                             ) : null}
-                            <span className="truncate">{d.title}</span>
+                            <span
+                              className="truncate"
+                              title={d.last_document_title ? `${d.title} — ${d.last_document_title}` : d.title}
+                            >
+                              {d.title}
+                            </span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             {isRunning && (
@@ -1010,9 +1027,9 @@ export const DialogSidecar: React.FC<DialogSidecarProps> = ({
                   {dialogs.slice(0, 3).map((d) => (
                     <button
                       key={d.id}
-                      onClick={() => void selectDialog(d.id, documentId)}
+                      onClick={() => void handleSwitchDialog(d.id)}
                       className="px-2 py-1 rounded border border-cme-border-base bg-cme-bg-base hover:bg-cme-bg-hover text-[11px] text-cme-text-base truncate max-w-[140px] cursor-pointer"
-                      title={d.title}
+                      title={d.last_document_title ? `${d.title} — ${d.last_document_title}` : d.title}
                     >
                       {d.title}
                     </button>

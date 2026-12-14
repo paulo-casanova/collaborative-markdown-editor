@@ -72,7 +72,10 @@ Result<std::vector<DialogRecord>> DialogService::list_dialogs(const std::string&
             "       COUNT(m.id) AS message_count, "
             "       lm.id::text AS last_message_id, "
             "       lm.role AS last_message_role, "
-            "       lm.created_at::text AS last_message_at "
+            "       lm.created_at::text AS last_message_at, "
+            "       doc.id::text AS last_document_id, "
+            "       doc.fs_path AS last_document_path, "
+            "       doc.title AS last_document_title "
             "FROM dialogs d "
             "LEFT JOIN dialog_messages m ON m.dialog_id = d.id "
             "LEFT JOIN LATERAL ( "
@@ -82,8 +85,25 @@ Result<std::vector<DialogRecord>> DialogService::list_dialogs(const std::string&
             "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
             "    LIMIT 1 "
             ") lm ON TRUE "
+            "LEFT JOIN LATERAL ( "
+            "    SELECT "
+            "        COALESCE(NULLIF(context_snapshot->>'document_id', ''), NULLIF(context_snapshot->'active_document'->>'id', '')) AS doc_id, "
+            "        NULLIF(context_snapshot->>'document_path', '') AS doc_path "
+            "    FROM dialog_messages "
+            "    WHERE dialog_id = d.id "
+            "      AND ( "
+            "          NULLIF(context_snapshot->>'document_id', '') IS NOT NULL "
+            "          OR NULLIF(context_snapshot->'active_document'->>'id', '') IS NOT NULL "
+            "          OR NULLIF(context_snapshot->>'document_path', '') IS NOT NULL "
+            "      ) "
+            "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
+            "    LIMIT 1 "
+            ") ld ON TRUE "
+            "LEFT JOIN documents doc ON "
+            "    (ld.doc_id IS NOT NULL AND doc.id::text = ld.doc_id) "
+            "    OR (ld.doc_id IS NULL AND ld.doc_path IS NOT NULL AND doc.fs_path = ld.doc_path) "
             "WHERE d.user_id = $1::uuid "
-            "GROUP BY d.id, lm.id, lm.role, lm.created_at "
+            "GROUP BY d.id, lm.id, lm.role, lm.created_at, doc.id, doc.fs_path, doc.title "
             "ORDER BY d.updated_at DESC;",
             user_id
         );
@@ -100,7 +120,10 @@ Result<std::vector<DialogRecord>> DialogService::list_dialogs(const std::string&
                 .message_count = row[5].as<size_t>(),
                 .last_message_id = row[6].is_null() ? std::nullopt : std::optional<std::string>(row[6].as<std::string>()),
                 .last_message_role = row[7].is_null() ? std::nullopt : std::optional<std::string>(row[7].as<std::string>()),
-                .last_message_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>())
+                .last_message_at = row[8].is_null() ? std::nullopt : std::optional<std::string>(row[8].as<std::string>()),
+                .last_document_id = row[9].is_null() ? std::nullopt : std::optional<std::string>(row[9].as<std::string>()),
+                .last_document_path = row[10].is_null() ? std::nullopt : std::optional<std::string>(row[10].as<std::string>()),
+                .last_document_title = row[11].is_null() ? std::nullopt : std::optional<std::string>(row[11].as<std::string>())
             });
         }
 
@@ -125,7 +148,10 @@ Result<DialogRecord> DialogService::get_dialog(const std::string& user_id, const
             "       COUNT(m.id) AS message_count, "
             "       lm.id::text AS last_message_id, "
             "       lm.role AS last_message_role, "
-            "       lm.created_at::text AS last_message_at "
+            "       lm.created_at::text AS last_message_at, "
+            "       doc.id::text AS last_document_id, "
+            "       doc.fs_path AS last_document_path, "
+            "       doc.title AS last_document_title "
             "FROM dialogs d "
             "LEFT JOIN dialog_messages m ON m.dialog_id = d.id "
             "LEFT JOIN LATERAL ( "
@@ -135,8 +161,25 @@ Result<DialogRecord> DialogService::get_dialog(const std::string& user_id, const
             "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
             "    LIMIT 1 "
             ") lm ON TRUE "
+            "LEFT JOIN LATERAL ( "
+            "    SELECT "
+            "        COALESCE(NULLIF(context_snapshot->>'document_id', ''), NULLIF(context_snapshot->'active_document'->>'id', '')) AS doc_id, "
+            "        NULLIF(context_snapshot->>'document_path', '') AS doc_path "
+            "    FROM dialog_messages "
+            "    WHERE dialog_id = d.id "
+            "      AND ( "
+            "          NULLIF(context_snapshot->>'document_id', '') IS NOT NULL "
+            "          OR NULLIF(context_snapshot->'active_document'->>'id', '') IS NOT NULL "
+            "          OR NULLIF(context_snapshot->>'document_path', '') IS NOT NULL "
+            "      ) "
+            "    ORDER BY created_at DESC, CASE WHEN role = 'user' THEN 0 ELSE 1 END DESC, id DESC "
+            "    LIMIT 1 "
+            ") ld ON TRUE "
+            "LEFT JOIN documents doc ON "
+            "    (ld.doc_id IS NOT NULL AND doc.id::text = ld.doc_id) "
+            "    OR (ld.doc_id IS NULL AND ld.doc_path IS NOT NULL AND doc.fs_path = ld.doc_path) "
             "WHERE d.id = $1::uuid AND d.user_id = $2::uuid "
-            "GROUP BY d.id, lm.id, lm.role, lm.created_at;",
+            "GROUP BY d.id, lm.id, lm.role, lm.created_at, doc.id, doc.fs_path, doc.title;",
             dialog_id, user_id
         );
 
@@ -153,7 +196,10 @@ Result<DialogRecord> DialogService::get_dialog(const std::string& user_id, const
             .message_count = rows[0][5].as<size_t>(),
             .last_message_id = rows[0][6].is_null() ? std::nullopt : std::optional<std::string>(rows[0][6].as<std::string>()),
             .last_message_role = rows[0][7].is_null() ? std::nullopt : std::optional<std::string>(rows[0][7].as<std::string>()),
-            .last_message_at = rows[0][8].is_null() ? std::nullopt : std::optional<std::string>(rows[0][8].as<std::string>())
+            .last_message_at = rows[0][8].is_null() ? std::nullopt : std::optional<std::string>(rows[0][8].as<std::string>()),
+            .last_document_id = rows[0][9].is_null() ? std::nullopt : std::optional<std::string>(rows[0][9].as<std::string>()),
+            .last_document_path = rows[0][10].is_null() ? std::nullopt : std::optional<std::string>(rows[0][10].as<std::string>()),
+            .last_document_title = rows[0][11].is_null() ? std::nullopt : std::optional<std::string>(rows[0][11].as<std::string>())
         };
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] get_dialog failed: " << e.what() << "\n";

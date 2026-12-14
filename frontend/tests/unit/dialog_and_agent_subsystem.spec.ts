@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useUIStore } from '../../src/stores/uiStore';
-import { useDialogStore, sortDialogMessages } from '../../src/stores/dialogStore';
+import {
+  useDialogStore,
+  sortDialogMessages,
+  extractLastDialogDocument,
+  switchDialogWithDocumentContext,
+} from '../../src/stores/dialogStore';
 import * as dialogApi from '../../src/api/dialogs';
 import { DialogMessage } from '../../src/types/dialog';
 import { EditorToolbar } from '../../src/components/editor/EditorToolbar';
@@ -1768,5 +1773,202 @@ describe('Dialogs & Local Agent Subsystem (Phase 3)', () => {
     expect(htmlAfterStop).toMatch(/data-testid="dialog-selector-other-running"[^>]*>.*<span>1<\/span>/);
 
     useDialogStore.getState().disconnectDialogWs();
+  });
+
+  it('extracts last document context from dialog metadata or falls back to latest message snapshot', () => {
+    // 1. Authoritative backend metadata takes priority
+    const fromMeta = extractLastDialogDocument({
+      id: 'dlg-1',
+      user_id: 'u-1',
+      title: 'Doc Chat',
+      created_at: '',
+      updated_at: '',
+      last_document_id: 'doc-live-uuid',
+      last_document_path: 'docs/spec.md',
+      last_document_title: 'Spec',
+    });
+    expect(fromMeta).toEqual({
+      documentId: 'doc-live-uuid',
+      documentPath: 'docs/spec.md',
+      documentTitle: 'Spec',
+    });
+
+    // 2. Explicit null from backend (no document or deleted) does NOT fall back to stale message snapshot
+    const deletedDoc = extractLastDialogDocument(
+      {
+        id: 'dlg-deleted',
+        user_id: 'u-1',
+        title: 'Deleted Doc Chat',
+        created_at: '',
+        updated_at: '',
+        last_document_id: null,
+      },
+      [
+        {
+          id: 'm1',
+          dialog_id: 'dlg-deleted',
+          user_id: 'u-1',
+          role: 'user',
+          content: 'Old doc',
+          context_snapshot: { document_id: 'doc-gone' },
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ]
+    );
+    expect(deletedDoc).toBeNull();
+
+    // 3. When last_document_id is undefined, falls back to most recent message with document context (ignoring empty assistant reply)
+    const fromMessages = extractLastDialogDocument(
+      {
+        id: 'dlg-2',
+        user_id: 'u-1',
+        title: 'Fallback Chat',
+        created_at: '',
+        updated_at: '',
+      },
+      [
+        {
+          id: 'm1',
+          dialog_id: 'dlg-2',
+          user_id: 'u-1',
+          role: 'user',
+          content: 'First doc',
+          context_snapshot: { document_id: 'doc-old', document_path: 'old.md', document_title: 'Old' },
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'm2',
+          dialog_id: 'dlg-2',
+          user_id: 'u-1',
+          role: 'user',
+          content: 'Second doc',
+          context_snapshot: { document_id: 'doc-latest', document_path: 'latest.md', document_title: 'Latest' },
+          created_at: '2026-01-01T00:01:00Z',
+        },
+        {
+          id: 'm3',
+          dialog_id: 'dlg-2',
+          user_id: 'u-1',
+          role: 'assistant',
+          content: 'Reply without snapshot',
+          created_at: '2026-01-01T00:02:00Z',
+        },
+      ]
+    );
+    expect(fromMessages).toEqual({
+      documentId: 'doc-latest',
+      documentPath: 'latest.md',
+      documentTitle: 'Latest',
+    });
+  });
+
+  it('automatically switches to the last document of the target chat without triggering a preference sync loop', async () => {
+    useDialogStore.setState({
+      activeDialogId: 'dlg-1',
+      dialogs: [
+        {
+          id: 'dlg-1',
+          user_id: 'u-1',
+          title: 'Chat for Doc A',
+          created_at: '',
+          updated_at: '',
+          last_document_id: 'doc-a',
+          last_document_path: 'a.md',
+          last_document_title: 'Doc A',
+        },
+        {
+          id: 'dlg-2',
+          user_id: 'u-1',
+          title: 'Chat for Doc B',
+          created_at: '',
+          updated_at: '',
+          last_document_id: 'doc-b',
+          last_document_path: 'b.md',
+          last_document_title: 'Doc B',
+        },
+      ],
+    });
+
+    vi.spyOn(dialogApi, 'fetchMessages').mockResolvedValue([]);
+    const setPrefSpy = vi.spyOn(dialogApi, 'setDocumentDialog').mockResolvedValue();
+    // Simulate Doc B previously having a different dialog ('dlg-other') saved on backend
+    const getPrefSpy = vi.spyOn(dialogApi, 'getDocumentDialog').mockResolvedValue('dlg-other');
+    const onNavigateToDocument = vi.fn();
+
+    // Switch from Chat 1 (on Doc A) to Chat 2 (whose last document is Doc B)
+    const navigated = await switchDialogWithDocumentContext('dlg-2', {
+      currentDocumentId: 'doc-a',
+      currentDocumentPath: 'a.md',
+      onNavigateToDocument,
+    });
+
+    expect(useDialogStore.getState().activeDialogId).toBe('dlg-2');
+    expect(navigated).toEqual({
+      documentId: 'doc-b',
+      documentPath: 'b.md',
+      documentTitle: 'Doc B',
+    });
+    expect(onNavigateToDocument).toHaveBeenCalledWith({
+      documentId: 'doc-b',
+      documentPath: 'b.md',
+      documentTitle: 'Doc B',
+    });
+    // Persists preference on Doc B (NOT Doc A!)
+    expect(setPrefSpy).toHaveBeenCalledWith('doc-b', 'dlg-2');
+    expect(setPrefSpy).not.toHaveBeenCalledWith('doc-a', 'dlg-2');
+
+    // When Doc B mounts and runs syncDocumentDialogPreference('doc-b'), suppression prevents switching away from dlg-2!
+    await useDialogStore.getState().syncDocumentDialogPreference('doc-b');
+    expect(getPrefSpy).not.toHaveBeenCalled();
+    expect(useDialogStore.getState().activeDialogId).toBe('dlg-2');
+
+    // Subsequent manual navigation to Doc B (after one-shot suppression is consumed) syncs normally
+    await useDialogStore.getState().syncDocumentDialogPreference('doc-b');
+    expect(getPrefSpy).toHaveBeenCalledWith('doc-b');
+    expect(useDialogStore.getState().activeDialogId).toBe('dlg-other');
+
+    useDialogStore.getState().disconnectDialogWs();
+  });
+
+  it('updates dialog last_document metadata when sending a message with document context', async () => {
+    useDialogStore.setState({
+      activeDialogId: 'dlg-send-ctx',
+      dialogs: [
+        {
+          id: 'dlg-send-ctx',
+          user_id: 'u-1',
+          title: 'Context Update Chat',
+          created_at: '',
+          updated_at: '',
+          last_document_id: null,
+        },
+      ],
+    });
+
+    vi.spyOn(dialogApi, 'postMessage').mockResolvedValue({
+      id: 'msg-ctx-1',
+      dialog_id: 'dlg-send-ctx',
+      user_id: 'u-1',
+      role: 'user',
+      content: 'Analyze Doc X',
+      context_snapshot: {
+        document_id: 'doc-x',
+        document_path: 'docs/x.md',
+        document_title: 'Doc X',
+      },
+      created_at: '2026-01-01T00:10:00Z',
+      agent_dispatched: false,
+    });
+
+    await useDialogStore.getState().sendMessage('Analyze Doc X', {
+      document_id: 'doc-x',
+      document_path: 'docs/x.md',
+      document_title: 'Doc X',
+    });
+
+    const dlg = useDialogStore.getState().dialogs.find((d) => d.id === 'dlg-send-ctx');
+    expect(dlg?.last_document_id).toBe('doc-x');
+    expect(dlg?.last_document_path).toBe('docs/x.md');
+    expect(dlg?.last_document_title).toBe('Doc X');
   });
 });

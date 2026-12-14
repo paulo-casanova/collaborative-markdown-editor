@@ -2556,6 +2556,13 @@ export const ReaderPage: React.FC = () => {
           onApplyDiff={handleApplyDiffInReader}
           onApplyReplacement={handleApplyReplacementInReader}
           onJumpToEdit={handleJumpToEditInReader}
+          onNavigateToDocument={(target) => {
+            if (target.documentId && target.documentId !== document?.id) {
+              navigate(`/docs/${target.documentId}`);
+            } else if (!target.documentId && target.documentPath && target.documentPath !== document?.path) {
+              navigate(`/docs/by-path?path=${encodeURIComponent(target.documentPath)}`);
+            }
+          }}
           onReviewAction={(actionType) => {
             if (actionType === 'accept_suggestion') {
               if (docId) {

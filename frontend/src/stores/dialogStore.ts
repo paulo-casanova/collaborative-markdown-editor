@@ -7,6 +7,7 @@
 import { create } from 'zustand';
 import {
   Dialog,
+  DialogDocumentTarget,
   DialogMessage,
   AgentStatus,
   ContextSnapshot,
@@ -109,8 +110,105 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempts = 0;
 let isExplicitDisconnect = false;
 let pollIntervalTimer: ReturnType<typeof setInterval> | null = null;
+let suppressedDocSync: { docKey: string; expiresAt: number } | null = null;
 export const PROMPT_TIMEOUT_MS = 600_000; // 10 minutes (600 seconds)
 const POLL_INTERVAL_MS = 3_000;
+
+export const extractLastDialogDocument = (
+  dialog?: Dialog | null,
+  messages?: DialogMessage[]
+): DialogDocumentTarget | null => {
+  if (dialog) {
+    if (dialog.last_document_id) {
+      return {
+        documentId: dialog.last_document_id,
+        documentPath: dialog.last_document_path || undefined,
+        documentTitle: dialog.last_document_title || undefined,
+      };
+    }
+    if (dialog.last_document_path) {
+      return {
+        documentPath: dialog.last_document_path,
+        documentTitle: dialog.last_document_title || undefined,
+      };
+    }
+    // If backend explicitly resolved last_document_id to null (no document or deleted),
+    // do not fall back to potentially stale deleted IDs in raw snapshots.
+    if (dialog.last_document_id === null) {
+      return null;
+    }
+  }
+
+  if (messages && messages.length > 0) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const snap = messages[i]?.context_snapshot;
+      if (!snap) continue;
+      const docId =
+        (typeof snap.document_id === 'string' && snap.document_id.trim()) ||
+        (typeof snap.active_document?.id === 'string' && snap.active_document.id.trim()) ||
+        undefined;
+      const docPath =
+        (typeof snap.document_path === 'string' && snap.document_path.trim()) || undefined;
+      const docTitle =
+        (typeof snap.document_title === 'string' && snap.document_title.trim()) ||
+        (typeof snap.active_document?.title === 'string' && snap.active_document.title.trim()) ||
+        undefined;
+      if (docId || docPath) {
+        return {
+          documentId: docId,
+          documentPath: docPath,
+          documentTitle: docTitle,
+        };
+      }
+    }
+  }
+
+  return null;
+};
+
+export const switchDialogWithDocumentContext = async (
+  targetDialogId: string,
+  options: {
+    currentDocumentId?: string;
+    currentDocumentPath?: string;
+    onNavigateToDocument?: (target: DialogDocumentTarget) => void;
+  } = {}
+): Promise<DialogDocumentTarget | null> => {
+  const { currentDocumentId, currentDocumentPath, onNavigateToDocument } = options;
+  const store = useDialogStore.getState();
+  const dialogMeta = store.dialogs.find((d) => d.id === targetDialogId);
+  let targetDoc = extractLastDialogDocument(dialogMeta);
+
+  await store.selectDialog(targetDialogId);
+
+  if (!targetDoc && dialogMeta?.last_document_id === undefined) {
+    targetDoc = extractLastDialogDocument(dialogMeta, useDialogStore.getState().messages);
+  }
+
+  const shouldNavigate = Boolean(
+    onNavigateToDocument &&
+      targetDoc &&
+      ((targetDoc.documentId && targetDoc.documentId !== currentDocumentId) ||
+        (!targetDoc.documentId && targetDoc.documentPath && targetDoc.documentPath !== currentDocumentPath))
+  );
+
+  if (shouldNavigate && targetDoc && onNavigateToDocument) {
+    const suppressKey = targetDoc.documentId || targetDoc.documentPath;
+    if (suppressKey) {
+      useDialogStore.getState().suppressNextDocumentDialogSync(suppressKey);
+    }
+    if (targetDoc.documentId) {
+      void dialogApi.setDocumentDialog(targetDoc.documentId, targetDialogId);
+    }
+    onNavigateToDocument(targetDoc);
+    return targetDoc;
+  }
+
+  if (currentDocumentId) {
+    void dialogApi.setDocumentDialog(currentDocumentId, targetDialogId);
+  }
+  return null;
+};
 
 export const stopPendingPromptPolling = () => {
   if (pollIntervalTimer) {
@@ -233,6 +331,7 @@ interface DialogState {
   disconnectDialogWs: () => void;
   stopGeneration: (targetDialogId?: string) => Promise<void>;
   markDialogSeen: (dialogId: string, info?: LastSeenDialogInfo) => void;
+  suppressNextDocumentDialogSync: (docKey: string) => void;
   syncDocumentDialogPreference: (documentId: string) => Promise<void>;
 }
 
@@ -700,6 +799,18 @@ export const useDialogStore = create<DialogState>((set, get) => ({
                   last_message_id: msg.id,
                   last_message_role: msg.role,
                   last_message_at: msg.created_at,
+                  ...(snapshot?.document_id
+                    ? {
+                        last_document_id: snapshot.document_id,
+                        last_document_path: snapshot.document_path ?? d.last_document_path,
+                        last_document_title: snapshot.document_title ?? d.last_document_title,
+                      }
+                    : snapshot?.document_path
+                    ? {
+                        last_document_path: snapshot.document_path,
+                        last_document_title: snapshot.document_title ?? d.last_document_title,
+                      }
+                    : {}),
                   updated_at: msg.created_at,
                   message_count: (d.message_count ?? 0) + 1,
                 }
@@ -1540,7 +1651,23 @@ export const useDialogStore = create<DialogState>((set, get) => ({
     });
   },
 
+  suppressNextDocumentDialogSync: (docKey: string) => {
+    if (!docKey) return;
+    suppressedDocSync = {
+      docKey,
+      expiresAt: Date.now() + 5_000,
+    };
+  },
+
   syncDocumentDialogPreference: async (documentId: string) => {
+    if (
+      suppressedDocSync &&
+      suppressedDocSync.docKey === documentId &&
+      Date.now() <= suppressedDocSync.expiresAt
+    ) {
+      suppressedDocSync = null;
+      return;
+    }
     try {
       const preferredDialogId = await dialogApi.getDocumentDialog(documentId);
       if (preferredDialogId) {

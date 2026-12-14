@@ -30,6 +30,9 @@ struct DialogRecord {
     std::optional<std::string> last_message_id;
     std::optional<std::string> last_message_role;
     std::optional<std::string> last_message_at;
+    std::optional<std::string> last_document_id;
+    std::optional<std::string> last_document_path;
+    std::optional<std::string> last_document_title;
 
     [[nodiscard]] nlohmann::json to_json() const {
         return {
@@ -41,7 +44,10 @@ struct DialogRecord {
             {"message_count", message_count},
             {"last_message_id", last_message_id.has_value() ? nlohmann::json(*last_message_id) : nlohmann::json(nullptr)},
             {"last_message_role", last_message_role.has_value() ? nlohmann::json(*last_message_role) : nlohmann::json(nullptr)},
-            {"last_message_at", last_message_at.has_value() ? nlohmann::json(*last_message_at) : nlohmann::json(nullptr)}
+            {"last_message_at", last_message_at.has_value() ? nlohmann::json(*last_message_at) : nlohmann::json(nullptr)},
+            {"last_document_id", last_document_id.has_value() ? nlohmann::json(*last_document_id) : nlohmann::json(nullptr)},
+            {"last_document_path", last_document_path.has_value() ? nlohmann::json(*last_document_path) : nlohmann::json(nullptr)},
+            {"last_document_title", last_document_title.has_value() ? nlohmann::json(*last_document_title) : nlohmann::json(nullptr)}
         };
     }
 };

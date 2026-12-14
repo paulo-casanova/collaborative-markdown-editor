@@ -1309,6 +1309,16 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             onApplyDiff={handleApplyDiff}
             onApplyReplacement={handleApplyReplacement}
             onJumpToEdit={handleJumpToEdit}
+            onNavigateToDocument={(target) => {
+              if (target.documentId && target.documentId !== document.id) {
+                useWorkspaceStore.getState().setDocumentSidebarState(target.documentId, { agent: true });
+                useUIStore.getState().setDialogSidecarOpen(true);
+                navigate(`/documents/${target.documentId}`);
+              } else if (!target.documentId && target.documentPath && target.documentPath !== document.path) {
+                useUIStore.getState().setDialogSidecarOpen(true);
+                navigate(`/documents/by-path?path=${encodeURIComponent(target.documentPath)}`);
+              }
+            }}
           />
         )}
 

@@ -12,8 +12,17 @@ export interface Dialog {
   last_message_id?: string | null;
   last_message_role?: string | null;
   last_message_at?: string | null;
+  last_document_id?: string | null;
+  last_document_path?: string | null;
+  last_document_title?: string | null;
   is_generating?: boolean;
   generating_started_at?: number | null;
+}
+
+export interface DialogDocumentTarget {
+  documentId?: string;
+  documentPath?: string;
+  documentTitle?: string;
 }
 
 export interface ContextSnapshot {

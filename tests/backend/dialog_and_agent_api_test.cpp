@@ -686,6 +686,86 @@ int main() {
         std::cout << "  [PASS] Multi-dialog running state & last_message metadata verified.\n";
     }
 
+    // 2.13 Last document context resolution (last_document_id/path/title) across messages
+    {
+        // Create a second document so we can test context switching between docs in the same chat
+        std::string doc2_id;
+        {
+            pqxx::work tx(conn_res->get());
+            auto r = tx.exec_params(
+                "INSERT INTO documents (fs_path, title, owner_user_id) "
+                "VALUES ('dlg_test_doc_2.md', 'Second Test Document', $1::uuid) "
+                "RETURNING id;",
+                alice_id
+            );
+            doc2_id = r[0][0].as<std::string>();
+            tx.commit();
+        }
+
+        nlohmann::json d_body = {{"title", "Document Context Switch Thread"}};
+        auto create_resp = http_curl("POST", base_url + "/api/v1/dialogs",
+                                     {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, d_body.dump());
+        assert(create_resp.status_code == 201);
+        std::string ctx_dlg_id = nlohmann::json::parse(create_resp.body)["id"].get<std::string>();
+
+        // Initially no document attached
+        auto init_resp = http_curl("GET", base_url + "/api/v1/dialogs/" + ctx_dlg_id,
+                                   {"Authorization: Bearer " + alice_token});
+        assert(init_resp.status_code == 200);
+        auto init_json = nlohmann::json::parse(init_resp.body);
+        assert(init_json["last_document_id"].is_null());
+
+        // Send user message with doc_id, followed by assistant reply with empty context_snapshot
+        nlohmann::json u1_body = {
+            {"role", "user"},
+            {"content", "Explain doc 1"},
+            {"context_snapshot", {{"document_id", doc_id}, {"document_path", "dlg_test_doc.md"}, {"document_title", "Test Document for Dialogs"}}}
+        };
+        assert(http_curl("POST", base_url + "/api/v1/dialogs/" + ctx_dlg_id + "/messages",
+                         {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, u1_body.dump()).status_code == 201);
+
+        nlohmann::json a1_body = {{"role", "assistant"}, {"content", "Here is doc 1 explanation"}};
+        assert(http_curl("POST", base_url + "/api/v1/dialogs/" + ctx_dlg_id + "/messages",
+                         {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, a1_body.dump()).status_code == 201);
+
+        // Both GET /dialogs and GET /dialogs/:id must report doc_id even though latest message is assistant with {}
+        auto after1_resp = http_curl("GET", base_url + "/api/v1/dialogs/" + ctx_dlg_id,
+                                     {"Authorization: Bearer " + alice_token});
+        assert(after1_resp.status_code == 200);
+        auto after1_json = nlohmann::json::parse(after1_resp.body);
+        assert(after1_json["last_document_id"] == doc_id);
+        assert(after1_json["last_document_path"] == "dlg_test_doc.md");
+        assert(after1_json["last_document_title"] == "Test Document for Dialogs");
+
+        // Send newer user message with doc2_id -> last_document_id updates to doc2_id
+        nlohmann::json u2_body = {
+            {"role", "user"},
+            {"content", "Now check doc 2"},
+            {"context_snapshot", {{"document_id", doc2_id}, {"document_path", "dlg_test_doc_2.md"}}}
+        };
+        assert(http_curl("POST", base_url + "/api/v1/dialogs/" + ctx_dlg_id + "/messages",
+                         {"Content-Type: application/json", "Authorization: Bearer " + alice_token}, u2_body.dump()).status_code == 201);
+
+        auto list_ctx_resp = http_curl("GET", base_url + "/api/v1/dialogs",
+                                       {"Authorization: Bearer " + alice_token});
+        assert(list_ctx_resp.status_code == 200);
+        auto list_ctx_json = nlohmann::json::parse(list_ctx_resp.body);
+        bool found_ctx = false;
+        for (const auto& item : list_ctx_json) {
+            if (item["id"] == ctx_dlg_id) {
+                found_ctx = true;
+                assert(item["last_document_id"] == doc2_id);
+                assert(item["last_document_path"] == "dlg_test_doc_2.md");
+                assert(item["last_document_title"] == "Second Test Document");
+            }
+        }
+        assert(found_ctx);
+
+        http_curl("DELETE", base_url + "/api/v1/dialogs/" + ctx_dlg_id,
+                  {"Authorization: Bearer " + alice_token});
+        std::cout << "  [PASS] Last document context resolution (last_document_id/path/title) verified.\n";
+    }
+
     std::cout << "[TEST] Stopping server...\n";
     server->stop();
     server_thread.join();
