@@ -140,6 +140,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
     <div
       data-testid="comment-card"
       onClick={() => {
+        if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
         setActiveItemId(comment.id);
         if (onScrollToAnchor && comment.anchor) {
           onScrollToAnchor(comment.anchor);
@@ -297,7 +298,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
           </div>
         </div>
       ) : (
-        <div className="text-cme-text-base text-xs leading-relaxed mb-3 whitespace-pre-wrap">
+        <div className="text-cme-text-base text-xs leading-relaxed mb-3 whitespace-pre-wrap select-text">
           {renderCommentContent(comment.content)}
         </div>
       )}
@@ -373,7 +374,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="text-cme-text-muted text-[11px] pl-5 leading-normal whitespace-pre-wrap">
+                <div className="text-cme-text-muted text-[11px] pl-5 leading-normal whitespace-pre-wrap select-text">
                   {renderCommentContent(reply.content)}
                 </div>
               )}

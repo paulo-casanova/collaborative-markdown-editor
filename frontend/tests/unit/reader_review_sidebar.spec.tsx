@@ -100,6 +100,12 @@ describe('Reader Mode Review Sidebar (matching Edit Mode)', () => {
     expect(html).toContain('Needs more elaboration.');
     expect(html).toContain('draft paragraph');
     expect(html).toContain('revised paragraph');
+
+    // Review sidebar and suggestion diff text must allow text selection (not blocked by select-none on root)
+    expect(html).toMatch(/<aside[^>]*data-testid="review-sidebar"[^>]*select-text/);
+    expect(html).not.toMatch(/<aside[^>]*data-testid="review-sidebar"[^>]*select-none/);
+    expect(html).toMatch(/data-testid="diff-original"[\s\S]*?select-text[^>]*>draft paragraph/);
+    expect(html).toMatch(/data-testid="diff-suggested"[\s\S]*?select-text[^>]*>revised paragraph/);
   });
 
   it('allows showing already accepted and rejected suggestions when "Show resolved" is enabled', () => {

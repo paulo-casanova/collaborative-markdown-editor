@@ -21,6 +21,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({ task, onScrollToAnchor }) =>
       <div
         data-testid="task-card"
         onClick={() => {
+          if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
           setActiveItemId(task.id);
           if (onScrollToAnchor && linkedComment?.anchor) {
             onScrollToAnchor(linkedComment.anchor);

@@ -268,11 +268,11 @@ export const ReaderSuggestionCard: React.FC<ReaderSuggestionCardProps> = ({
       </div>
 
       {/* Unified Diff Block */}
-      <div className="font-mono text-xs divide-y divide-cme-border-base/30 bg-cme-bg-surface">
+      <div className="font-mono text-xs divide-y divide-cme-border-base/30 bg-cme-bg-surface select-text cursor-text">
         {Boolean(sugg.original_text) && (
           <div className="diff-deletion flex items-start gap-2 px-2.5 py-1 bg-rose-500/10 text-rose-700 dark:text-rose-300 border-l-4 border-rose-500">
             <span className="select-none font-bold text-rose-500 flex-shrink-0">-</span>
-            <span className="line-through whitespace-pre-wrap break-all leading-relaxed">
+            <span className="line-through whitespace-pre-wrap break-all leading-relaxed select-text cursor-text">
               {sugg.original_text}
             </span>
           </div>
@@ -280,7 +280,7 @@ export const ReaderSuggestionCard: React.FC<ReaderSuggestionCardProps> = ({
         {Boolean(sugg.suggested_text) && (
           <div className="diff-addition flex items-start gap-2 px-2.5 py-1 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-l-4 border-emerald-500">
             <span className="select-none font-bold text-emerald-500 flex-shrink-0">+</span>
-            <span className="whitespace-pre-wrap break-all leading-relaxed">
+            <span className="whitespace-pre-wrap break-all leading-relaxed select-text cursor-text">
               {sugg.suggested_text}
             </span>
           </div>

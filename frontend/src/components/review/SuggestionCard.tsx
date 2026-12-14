@@ -63,6 +63,7 @@ export const SuggestionCard: React.FC<SuggestionCardProps> = ({
     <div
       data-testid="suggestion-card"
       onClick={() => {
+        if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
         setActiveItemId(suggestion.id);
         if (onScrollToAnchor && suggestion.anchor) {
           onScrollToAnchor(suggestion.anchor);
@@ -141,7 +142,7 @@ export const SuggestionCard: React.FC<SuggestionCardProps> = ({
       </div>
 
       {/* Side-by-Side or Stacked Diff Display */}
-      <div className="space-y-1.5 my-3 font-mono text-xs">
+      <div className="space-y-1.5 my-3 font-mono text-xs select-text">
         {/* Original Text (Deletion) */}
         <div
           data-testid="diff-original"
@@ -149,7 +150,7 @@ export const SuggestionCard: React.FC<SuggestionCardProps> = ({
         >
           <div className="flex items-start gap-1.5">
             <span className="select-none font-bold text-red-500 text-xs">-</span>
-            <span className="line-through leading-relaxed whitespace-pre-wrap flex-1">
+            <span className="line-through leading-relaxed whitespace-pre-wrap flex-1 select-text cursor-text">
               {suggestion.original_text}
             </span>
           </div>
@@ -162,7 +163,7 @@ export const SuggestionCard: React.FC<SuggestionCardProps> = ({
         >
           <div className="flex items-start gap-1.5">
             <span className="select-none font-bold text-emerald-600 text-xs">+</span>
-            <span className="font-medium leading-relaxed whitespace-pre-wrap flex-1">
+            <span className="font-medium leading-relaxed whitespace-pre-wrap flex-1 select-text cursor-text">
               {suggestion.suggested_text}
             </span>
           </div>

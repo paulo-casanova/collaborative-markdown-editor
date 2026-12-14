@@ -398,6 +398,10 @@ describe('Step 8.3: Inline Code-Diff Reviews & In-Document Discussions', () => {
 
     // Addition row in green
     const addition = dom.querySelector('.diff-addition');
+    expect(dom.className).toContain('select-text');
+    expect(dom.className).not.toContain('select-none');
+    expect(deletion?.innerHTML).toContain('select-text');
+    expect(addition?.innerHTML).toContain('select-text');
     expect(addition).toBeDefined();
     expect(addition?.textContent).toContain('new improved text');
 

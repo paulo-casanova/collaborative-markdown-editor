@@ -69,7 +69,7 @@ export class InlineSuggestionWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const container = document.createElement('div');
     container.className =
-      'cme-inline-suggestion-widget py-0.5 my-1 select-none font-sans text-xs';
+      'cme-inline-suggestion-widget py-0.5 my-1 select-text font-sans text-xs';
     container.setAttribute('data-testid', 'inline-suggestion-widget');
     container.setAttribute('data-suggestion-id', this.suggestion.id);
 
@@ -109,7 +109,7 @@ export class InlineSuggestionWidget extends WidgetType {
     // Header
     const header = document.createElement('div');
     header.className =
-      'flex items-center justify-between px-2.5 py-1 bg-cme-bg-subtle/80 border-b border-cme-border-base text-xs min-h-[26px]';
+      'flex items-center justify-between px-2.5 py-1 bg-cme-bg-subtle/80 border-b border-cme-border-base text-xs min-h-[26px] select-none';
 
     const authorGroup = document.createElement('div');
     authorGroup.className = 'flex items-center gap-1.5 min-w-0';
@@ -174,7 +174,10 @@ export class InlineSuggestionWidget extends WidgetType {
     // Unified Diff Block
     const diffBody = document.createElement('div');
     diffBody.className =
-      'font-mono text-xs divide-y divide-cme-border-base/30 bg-cme-bg-surface';
+      'font-mono text-xs divide-y divide-cme-border-base/30 bg-cme-bg-surface select-text cursor-text';
+    diffBody.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
 
     // - Deletions (original text)
     const deletionRow = document.createElement('div');
@@ -182,7 +185,7 @@ export class InlineSuggestionWidget extends WidgetType {
       'diff-deletion flex items-start gap-2.5 px-3 py-2 bg-rose-500/10 text-rose-700 dark:text-rose-300 border-l-4 border-rose-500';
     deletionRow.innerHTML = `
       <span class="select-none font-bold text-rose-500 flex-shrink-0">-</span>
-      <span class="line-through whitespace-pre-wrap break-all leading-relaxed">${escapeHtml(this.suggestion.original_text || '')}</span>
+      <span class="line-through whitespace-pre-wrap break-all leading-relaxed select-text cursor-text">${escapeHtml(this.suggestion.original_text || '')}</span>
     `;
 
     // + Additions (suggested text)
@@ -191,7 +194,7 @@ export class InlineSuggestionWidget extends WidgetType {
       'diff-addition flex items-start gap-2.5 px-3 py-2 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-l-4 border-emerald-500';
     additionRow.innerHTML = `
       <span class="select-none font-bold text-emerald-500 flex-shrink-0">+</span>
-      <span class="whitespace-pre-wrap break-all leading-relaxed">${escapeHtml(this.suggestion.suggested_text || '')}</span>
+      <span class="whitespace-pre-wrap break-all leading-relaxed select-text cursor-text">${escapeHtml(this.suggestion.suggested_text || '')}</span>
     `;
 
     diffBody.appendChild(deletionRow);
@@ -234,7 +237,7 @@ export class InlineCommentThreadWidget extends WidgetType {
   toDOM(_view: EditorView): HTMLElement {
     const container = document.createElement('div');
     container.className =
-      'cme-inline-comment-widget py-0.5 my-1 select-none font-sans text-xs';
+      'cme-inline-comment-widget py-0.5 my-1 select-text font-sans text-xs';
     container.setAttribute('data-testid', 'inline-comment-widget');
     container.setAttribute('data-comment-id', this.comment.id);
 
@@ -260,7 +263,7 @@ export class InlineCommentThreadWidget extends WidgetType {
     // Header
     const header = document.createElement('div');
     header.className =
-      'flex items-center justify-between px-2.5 py-1 bg-cme-bg-subtle/80 border-b border-cme-border-base text-xs min-h-[26px]';
+      'flex items-center justify-between px-2.5 py-1 bg-cme-bg-subtle/80 border-b border-cme-border-base text-xs min-h-[26px] select-none';
 
     const authorGroup = document.createElement('div');
     authorGroup.className = 'flex items-center gap-1.5 min-w-0';

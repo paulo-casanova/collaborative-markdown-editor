@@ -146,7 +146,7 @@ export const ReviewSidebar: React.FC<ReviewSidebarProps> = ({
     <aside
       data-testid="review-sidebar"
       style={{ width: `${sidebarWidth || 384}px` }}
-      className="relative review-sidebar-root flex flex-col h-full border-l border-cme-border-base bg-cme-bg-surface flex-shrink-0 select-none"
+      className="relative review-sidebar-root flex flex-col h-full border-l border-cme-border-base bg-cme-bg-surface flex-shrink-0 select-text"
     >
       {/* Left-edge Resize Handle */}
       <div
@@ -157,6 +157,9 @@ export const ReviewSidebar: React.FC<ReviewSidebarProps> = ({
         title="Drag to resize review panel"
         data-testid="review-sidebar-resizer"
       />
+      {isResizing && (
+        <div className="fixed inset-0 z-50 cursor-col-resize select-none pointer-events-auto" />
+      )}
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-cme-border-base bg-cme-bg-elevated/40">
         <div className="flex items-center gap-2">
