@@ -13,7 +13,10 @@ import {
 import {
   InlineSuggestionWidget,
   InlineCommentThreadWidget,
+  createInlineReviewPlugin,
 } from '../../src/components/editor/codemirror/inlineReviewPlugin';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import { CodeBlockWidget } from '../../src/components/editor/codemirror/livePreviewWidgets';
 import { useReviewStore } from '../../src/stores/reviewStore';
 import { SuggestionRecord, CommentRecord } from '../../src/review/types';
@@ -710,5 +713,69 @@ describe('Step 8.3: Inline Code-Diff Reviews & In-Document Discussions', () => {
     const resSug = await useReviewStore.getState().archiveSuggestion('s-archive');
     expect(resSug?.status).toBe('ARCHIVED');
     expect(useReviewStore.getState().suggestions.find((s) => s.id === 's-archive')).toBeUndefined();
+  });
+
+  it('skips location resolution and inline decorations for RESOLVED comments in CodeMirror plugin', () => {
+    useReviewStore.setState({
+      documentId: 'doc-resolved-skip',
+      showResolved: true,
+      showInTextReviews: true,
+      suggestions: [],
+      comments: [
+        {
+          id: 'c-open-1',
+          document_id: 'doc-resolved-skip',
+          parent_id: null,
+          author: { id: 'u1', username: 'alice', display_name: 'Alice', avatar_color: '#3b82f6' },
+          content: 'Still open',
+          status: 'OPEN',
+          anchor: {
+            type: 'dual',
+            offset: 0,
+            length: 11,
+            quote: { exact: 'First line.', prefix: '', suffix: '\nSecond' },
+          },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        {
+          id: 'c-resolved-1',
+          document_id: 'doc-resolved-skip',
+          parent_id: null,
+          author: { id: 'u2', username: 'bob', display_name: 'Bob', avatar_color: '#10b981' },
+          content: 'Already resolved',
+          status: 'RESOLVED',
+          anchor: {
+            type: 'dual',
+            offset: 12,
+            length: 12,
+            quote: { exact: 'Second line.', prefix: 'First line.\n', suffix: '' },
+          },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const state = EditorState.create({
+      doc: 'First line.\nSecond line.',
+      extensions: [createInlineReviewPlugin(null, false, true)],
+    });
+
+    const decoFacets = state.facet(EditorView.decorations);
+    const widgetCommentIds: string[] = [];
+    for (const source of decoFacets) {
+      const set = typeof source === 'function' ? source({ state } as any) : source;
+      if (set && typeof set.between === 'function') {
+        set.between(0, state.doc.length, (_from: number, _to: number, value: any) => {
+          const widget = value?.spec?.widget;
+          if (widget instanceof InlineCommentThreadWidget) {
+            widgetCommentIds.push(widget.comment.id);
+          }
+        });
+      }
+    }
+
+    expect(widgetCommentIds).toEqual(['c-open-1']);
   });
 });

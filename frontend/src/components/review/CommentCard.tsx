@@ -54,6 +54,8 @@ export const CommentCard: React.FC<CommentCardProps> = ({
   const isActive = activeItemId === comment.id;
   const isResolved = comment.status === 'RESOLVED';
   const quoteExact = comment.anchor?.quote?.exact || comment.anchor?.exact || '';
+  const quotePreview =
+    quoteExact.length > 300 ? `${quoteExact.slice(0, 300)}…` : quoteExact;
 
   const handleReplyChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
@@ -142,7 +144,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
       onClick={() => {
         if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
         setActiveItemId(comment.id);
-        if (onScrollToAnchor && comment.anchor) {
+        if (!isResolved && onScrollToAnchor && comment.anchor) {
           onScrollToAnchor(comment.anchor);
         }
       }}
@@ -153,9 +155,9 @@ export const CommentCard: React.FC<CommentCardProps> = ({
       } ${isResolved ? 'opacity-70 bg-cme-bg-elevated/40' : ''}`}
     >
       {/* Quoted Text Preview */}
-      {quoteExact && (
+      {quotePreview && (
         <div className="mb-2.5 p-2 rounded-lg bg-amber-500/10 border-l-2 border-amber-500 text-xs text-amber-900 dark:text-amber-200 italic line-clamp-2">
-          &ldquo;{quoteExact}&rdquo;
+          &ldquo;{quotePreview}&rdquo;
         </div>
       )}
 
@@ -192,7 +194,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
           >
             {comment.status}
           </span>
-          {onScrollToAnchor && comment.anchor && (
+          {!isResolved && onScrollToAnchor && comment.anchor && (
             <button
               type="button"
               data-testid="jump-to-comment-btn"

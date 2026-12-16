@@ -9,6 +9,11 @@ export const NewCommentModal: React.FC = () => {
 
   if (!pendingCommentSelection) return null;
 
+  const selectedPreview =
+    pendingCommentSelection.text.length > 500
+      ? `${pendingCommentSelection.text.slice(0, 500)}… (${pendingCommentSelection.text.length.toLocaleString()} chars)`
+      : pendingCommentSelection.text;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim() || isSubmitting) return;
@@ -49,7 +54,7 @@ export const NewCommentModal: React.FC = () => {
               Selected Text
             </label>
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs italic text-amber-900 dark:text-amber-200 max-h-24 overflow-y-auto leading-relaxed">
-              &ldquo;{pendingCommentSelection.text}&rdquo;
+              &ldquo;{selectedPreview}&rdquo;
             </div>
           </div>
 

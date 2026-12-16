@@ -22,6 +22,10 @@ import {
   reconcileAnchor,
   reconcileDocumentReviewItems,
   stringSimilarity,
+  findMarkdownSelection,
+  buildMarkdownOffsetMap,
+  MAX_FUZZY_QUOTE_LENGTH,
+  MAX_LEVENSHTEIN_LENGTH,
 } from '../../src/review/textAnchoring';
 import { DualAnchor, CommentRecord, SuggestionRecord } from '../../src/review/types';
 
@@ -342,6 +346,201 @@ describe('Step 6.1: Dual Text-Anchoring Engine', () => {
       expect(stringSimilarity('hello world', 'hello world')).toBe(1.0);
       expect(stringSimilarity('hello world', 'hello word')).toBeGreaterThan(0.9);
       expect(stringSimilarity('completely different', 'something else')).toBeLessThan(0.3);
+    });
+
+    it('computes similarity quickly in linear time for very long strings', () => {
+      const longBase = 'The collaborative markdown editor synchronizes edits across peers. '.repeat(120);
+      expect(longBase.length).toBeGreaterThan(MAX_LEVENSHTEIN_LENGTH * 4);
+      const longSlightlyEdited =
+        longBase.slice(0, 2000) + 'UPDATED MIDDLE SECTION' + longBase.slice(2050);
+      const longDifferent = 'Completely unrelated content with distinct vocabulary! '.repeat(140);
+
+      const t0 = performance.now();
+      const simSame = stringSimilarity(longBase, longBase);
+      const simClose = stringSimilarity(longBase, longSlightlyEdited);
+      const simDiff = stringSimilarity(longBase, longDifferent);
+      const elapsed = performance.now() - t0;
+
+      expect(simSame).toBe(1.0);
+      expect(simClose).toBeGreaterThan(0.9);
+      expect(simDiff).toBeLessThan(0.35);
+      expect(elapsed).toBeLessThan(100);
+    });
+  });
+
+  describe('Long-Passage Anchoring Performance & Behavior', () => {
+    it('recovers a large passage quickly via head/tail endpoint probes when the middle is edited', () => {
+      const prefixSection = '# Overview\n\n' + 'Intro paragraph text for context. '.repeat(200) + '\n\n';
+      const passageParts = Array.from(
+        { length: 60 },
+        (_, idx) => `Paragraph ${idx + 1}: Detailed specification clause number ${idx + 100} describing system invariants.`
+      );
+      const longPassage = passageParts.join('\n');
+      expect(longPassage.length).toBeGreaterThan(3000);
+      expect(longPassage.length).toBeGreaterThan(MAX_FUZZY_QUOTE_LENGTH);
+
+      const suffixSection = '\n\n# Appendix\n\n' + 'Trailing reference notes. '.repeat(200);
+      const originalDoc = prefixSection + longPassage + suffixSection;
+
+      const start = prefixSection.length;
+      const end = start + longPassage.length;
+      const quote = createQuoteSelector(originalDoc, start, end);
+
+      // Edit the middle of the long passage AND alter both prefix and suffix so Tiers 1-4 miss
+      const editedPassageParts = [...passageParts];
+      editedPassageParts[25] = 'Paragraph 26: COMPLETELY REWRITTEN CLAUSE WITH NEW REQUIREMENTS.';
+      editedPassageParts[26] = 'Paragraph 27: ANOTHER EDITED REQUIREMENT IN THE MIDDLE.';
+      const editedPassage = editedPassageParts.join('\n');
+      const modifiedDoc =
+        prefixSection.slice(0, -40) +
+        'CHANGED PREFIX CONTEXT\n\n' +
+        editedPassage +
+        '\n\nCHANGED SUFFIX CONTEXT' +
+        suffixSection.slice(40);
+
+      const t0 = performance.now();
+      const match = matchQuoteSelector(modifiedDoc, quote, start);
+      const elapsed = performance.now() - t0;
+
+      expect(match).not.toBeNull();
+      expect(match!.score).toBeGreaterThanOrEqual(0.65);
+      expect(modifiedDoc.slice(match!.start, match!.end)).toBe(editedPassage);
+      expect(elapsed).toBeLessThan(100);
+    });
+
+    it('fails fast (orphaned) when a very large passage is deleted instead of running slow sliding-window fuzzy search', () => {
+      const largeDoc = Array.from(
+        { length: 800 },
+        (_, i) => `Line ${i}: Some documentation text discussing subsystem component ${i}.`
+      ).join('\n');
+      const deletedPassage = Array.from(
+        { length: 80 },
+        (_, i) => `Removed clause ${i}: This entire section was deleted in a major refactor ${i * 7}.`
+      ).join('\n');
+      expect(deletedPassage.length).toBeGreaterThan(4000);
+
+      const anchor: DualAnchor = {
+        type: 'dual',
+        quote: {
+          exact: deletedPassage,
+          prefix: 'Deleted prefix context before passage ',
+          suffix: ' deleted suffix context after passage.',
+        },
+        offset: 5000,
+        length: deletedPassage.length,
+      };
+
+      const t0 = performance.now();
+      const reconciled = reconcileAnchor(anchor, largeDoc);
+      const elapsed = performance.now() - t0;
+
+      expect(reconciled.status).toBe('orphaned');
+      expect(reconciled.range).toBeNull();
+      expect(elapsed).toBeLessThan(100);
+    });
+
+    it('anchors multi-line formatted selections accurately and quickly in findMarkdownSelection', () => {
+      const md = [
+        '# Architecture Guide',
+        '',
+        'First paragraph with **bold concepts** and *italic emphasis*.',
+        '',
+        'Second paragraph linking to [the API docs](https://example.com/api) and `code_fn()`.',
+        '',
+        'Third paragraph concluding the section.',
+      ].join('\n');
+
+      const renderedSelection = [
+        'First paragraph with bold concepts and italic emphasis.',
+        '',
+        'Second paragraph linking to the API docs and code_fn().',
+      ].join('\n');
+
+      const match = findMarkdownSelection(md, renderedSelection);
+      expect(match.start).toBe(md.indexOf('First paragraph'));
+      expect(match.end).toBe(md.indexOf('`code_fn()`.') + '`code_fn()`.'.length);
+      expect(match.exact).toContain('**bold concepts**');
+      expect(match.exact).toContain('[the API docs](https://example.com/api)');
+    });
+
+    it('runs buildMarkdownOffsetMap in linear time on very long lines', () => {
+      const longLine = 'Here is **bold** and *italic* and `code` with [a link](https://example.com). '.repeat(300);
+      const t0 = performance.now();
+      const { plainText, plainToRaw } = buildMarkdownOffsetMap(longLine);
+      const elapsed = performance.now() - t0;
+
+      expect(plainText.length).toBe(plainToRaw.length);
+      expect(plainText).toContain('Here is bold and italic and code with a link.');
+      expect(elapsed).toBeLessThan(100);
+    });
+  });
+
+  describe('Resolved Review Items Skip Location Resolution', () => {
+    it('skips anchor reconciliation for RESOLVED/ARCHIVED comments and ACCEPTED/REJECTED suggestions in reconcileDocumentReviewItems', () => {
+      const content = 'Hello world! This is the current document content.';
+      text.insert(0, content);
+
+      const openComment: CommentRecord = {
+        id: 'c-open',
+        document_id: 'doc-1',
+        parent_id: null,
+        author: { id: 'u1', username: 'alice', display_name: 'Alice', avatar_color: '#3b82f6' },
+        content: 'Open discussion',
+        status: 'OPEN',
+        anchor: {
+          type: 'dual',
+          quote: { exact: 'current document', prefix: 'This is the ', suffix: ' content.' },
+          offset: content.indexOf('current document'),
+          length: 'current document'.length,
+        },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const resolvedComment: CommentRecord = {
+        id: 'c-resolved',
+        document_id: 'doc-1',
+        parent_id: null,
+        author: { id: 'u1', username: 'alice', display_name: 'Alice', avatar_color: '#3b82f6' },
+        content: 'Already resolved',
+        status: 'RESOLVED',
+        anchor: {
+          type: 'dual',
+          quote: { exact: 'REMOVED_TEXT_THAT_NO_LONGER_EXISTS', prefix: '', suffix: '' },
+          offset: 0,
+          length: 34,
+        },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const acceptedSuggestion: SuggestionRecord = {
+        id: 's-accepted',
+        document_id: 'doc-1',
+        author: { id: 'u2', username: 'bob', display_name: 'Bob', avatar_color: '#10b981' },
+        status: 'ACCEPTED',
+        original_text: 'old text',
+        suggested_text: 'new text',
+        anchor: {
+          type: 'dual',
+          quote: { exact: 'old text', prefix: '', suffix: '' },
+          offset: 0,
+          length: 8,
+        },
+        created_at: new Date().toISOString(),
+      };
+
+      const commentResult = reconcileDocumentReviewItems([openComment, resolvedComment], doc, text);
+      expect(commentResult.orphanedCount).toBe(0);
+      expect(commentResult.reconciledItems[0].reconciled.status).toBe('reconciled-quote');
+      expect(commentResult.reconciledItems[0].reconciled.range).not.toBeNull();
+      expect(commentResult.reconciledItems[1].reconciled.status).toBe('skipped');
+      expect(commentResult.reconciledItems[1].reconciled.range).toBeNull();
+
+      const suggResult = reconcileDocumentReviewItems([acceptedSuggestion], doc, text);
+      expect(suggResult.orphanedCount).toBe(0);
+      expect(suggResult.reconciledItems[0].reconciled.status).toBe('skipped');
+      expect(suggResult.reconciledItems[0].reconciled.range).toBeNull();
     });
   });
 });

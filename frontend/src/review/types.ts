@@ -59,7 +59,8 @@ export type ReconciliationStatus =
   | 'exact-crdt'
   | 'reconciled-quote'
   | 'fuzzy-reconciled'
-  | 'orphaned';
+  | 'orphaned'
+  | 'skipped';
 
 export interface ReconciledAnchorResult {
   status: ReconciliationStatus;

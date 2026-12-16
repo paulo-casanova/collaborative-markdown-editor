@@ -266,4 +266,40 @@ describe('Reader Mode Review Sidebar (matching Edit Mode)', () => {
     expect(showReviews).toBe(false);
     expect(isSidebarOpen).toBe(false);
   });
+
+  it('hides jump-to-location button for RESOLVED comments in ReviewSidebar while keeping it for OPEN comments', () => {
+    const resolvedComment: CommentRecord = {
+      ...sampleComment,
+      id: 'c-resolved',
+      content: 'Resolved thread',
+      status: 'RESOLVED',
+    };
+
+    vi.spyOn(reviewStoreModule, 'useReviewStore').mockReturnValue({
+      comments: [sampleComment, resolvedComment],
+      suggestions: [],
+      tasks: [],
+      filter: 'comments',
+      showResolved: true,
+      showInTextReviews: true,
+      isSidebarOpen: true,
+      sidebarWidth: 384,
+      isLoading: false,
+      setFilter: vi.fn(),
+      setShowResolved: vi.fn(),
+      setShowInTextReviews: vi.fn(),
+      setSidebarOpen: vi.fn(),
+      setSidebarWidth: vi.fn(),
+    } as any);
+
+    const html = renderToStaticMarkup(
+      <ReviewSidebar onScrollToAnchor={vi.fn()} />
+    );
+
+    expect(html).toContain('Needs more elaboration.');
+    expect(html).toContain('Resolved thread');
+    // Only the OPEN comment should render the jump-to-comment button
+    const jumpMatches = html.match(/data-testid="jump-to-comment-btn"/g) || [];
+    expect(jumpMatches.length).toBe(1);
+  });
 });

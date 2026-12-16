@@ -22,6 +22,20 @@ import {
 export const DEFAULT_CONTEXT_LENGTH = 32;
 
 /**
+ * Maximum string length for exact Levenshtein distance calculation.
+ * Longer strings use a linear-time bigram similarity metric to avoid
+ * O(m * n) CPU and memory blowups.
+ */
+export const MAX_LEVENSHTEIN_LENGTH = 512;
+
+/**
+ * Maximum quote length eligible for sliding-window fuzzy search (Tier 5).
+ * For longer passages, sliding-window edit distance is slow and ineffective;
+ * long passages instead use O(N) exact, markdown-aware, boundary, and head/tail matching.
+ */
+export const MAX_FUZZY_QUOTE_LENGTH = 160;
+
+/**
  * Normalizes and extracts W3C Web Annotation TextQuoteSelector from text.
  */
 export function createQuoteSelector(
@@ -140,37 +154,123 @@ export function createDualAnchor(
 
 /**
  * Levenshtein distance between two strings for fuzzy matching.
+ * Uses O(min(m, n)) memory with two Int32Array rows and optional banded early exit.
  */
-function levenshteinDistance(s1: string, s2: string): number {
-  const m = s1.length;
-  const n = s2.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+function levenshteinDistance(s1: string, s2: string, maxDistance?: number): number {
+  if (s1 === s2) return 0;
 
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  let a = s1;
+  let b = s2;
+  if (a.length < b.length) {
+    a = s2;
+    b = s1;
+  }
+
+  const m = a.length;
+  const n = b.length;
+  if (n === 0) return m;
+  if (maxDistance !== undefined && m - n > maxDistance) {
+    return maxDistance + 1;
+  }
+
+  let prev = new Int32Array(n + 1);
+  let curr = new Int32Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+
+  const limit = maxDistance !== undefined ? maxDistance : m;
 
   for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,      // deletion
-        dp[i][j - 1] + 1,      // insertion
-        dp[i - 1][j - 1] + cost // substitution
-      );
+    const aChar = a.charCodeAt(i - 1);
+    const jStart = Math.max(1, i - limit);
+    const jEnd = Math.min(n, i + limit);
+
+    curr[0] = i;
+    if (jStart > 1) {
+      curr[jStart - 1] = limit + 1;
+    }
+
+    let rowMin = jStart === 1 ? i : limit + 1;
+
+    for (let j = jStart; j <= jEnd; j++) {
+      const cost = aChar === b.charCodeAt(j - 1) ? 0 : 1;
+      const del = prev[j] + 1;
+      const ins = curr[j - 1] + 1;
+      const sub = prev[j - 1] + cost;
+      const val = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+
+    if (jEnd < n) {
+      curr[jEnd + 1] = limit + 1;
+    }
+
+    if (maxDistance !== undefined && rowMin > maxDistance) {
+      return maxDistance + 1;
+    }
+
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  return prev[n];
+}
+
+/**
+ * Fast O(m + n) Sørensen-Dice similarity over character bigrams.
+ * Uses integer keys to avoid substring allocations on large passages.
+ */
+function bigramSimilarity(s1: string, s2: string): number {
+  if (s1 === s2) return 1.0;
+  if (s1.length < 2 || s2.length < 2) return 0.0;
+
+  const counts = new Map<number, number>();
+  const len1 = s1.length - 1;
+  for (let i = 0; i < len1; i++) {
+    const key = (s1.charCodeAt(i) << 16) | s1.charCodeAt(i + 1);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  let intersection = 0;
+  const len2 = s2.length - 1;
+  for (let i = 0; i < len2; i++) {
+    const key = (s2.charCodeAt(i) << 16) | s2.charCodeAt(i + 1);
+    const count = counts.get(key);
+    if (count && count > 0) {
+      intersection++;
+      counts.set(key, count - 1);
     }
   }
 
-  return dp[m][n];
+  return (2 * intersection) / (len1 + len2);
 }
 
 /**
  * Computes similarity score between 0.0 and 1.0.
+ * Uses exact Levenshtein distance for strings up to MAX_LEVENSHTEIN_LENGTH,
+ * and linear-time bigram similarity for longer passages.
  */
-export function stringSimilarity(s1: string, s2: string): number {
+export function stringSimilarity(s1: string, s2: string, minSimilarity?: number): number {
   if (s1 === s2) return 1.0;
   const maxLen = Math.max(s1.length, s2.length);
   if (maxLen === 0) return 1.0;
-  const dist = levenshteinDistance(s1, s2);
+
+  const minLen = Math.min(s1.length, s2.length);
+  if (minSimilarity !== undefined && minLen / maxLen < minSimilarity) {
+    return 0;
+  }
+
+  if (maxLen > MAX_LEVENSHTEIN_LENGTH) {
+    return bigramSimilarity(s1, s2);
+  }
+
+  const maxDist =
+    minSimilarity !== undefined ? Math.floor((1 - minSimilarity) * maxLen) : undefined;
+  const dist = levenshteinDistance(s1, s2, maxDist);
+  if (maxDist !== undefined && dist > maxDist) {
+    return 0;
+  }
   return 1.0 - dist / maxLen;
 }
 
@@ -200,132 +300,150 @@ export function stripMarkdownFormatting(md: string): string {
     .replace(/_([^_]+)_/g, '$1');
 }
 
+const RE_BLOCK_PREFIX =
+  /^(#{1,6}\s+|>\s*(?:\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*)?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/i;
+const RE_IMG_STICKY = /!\[([^\]]*)\]\([^)]+\)/y;
+const RE_WIKILINK_STICKY = /\[\[([^\]]+)\]\]/y;
+const RE_PILL_STICKY = /\[(?:pill|status|priority):(?:[a-zA-Z0-9#_-]+\|)?([^\]]+)\]/y;
+const RE_MD_LINK_STICKY = /\[([^\]]+)\]\(([^)]+)\)/y;
+const RE_INLINE_CODE_STICKY = /(`+)(.*?)\1/y;
+
 /**
  * Builds a character index mapping from plain-text character offsets to raw markdown offsets.
+ * Runs in O(raw.length) time using sticky regexes and offset-based startsWith checks.
  */
 export function buildMarkdownOffsetMap(raw: string): { plainText: string; plainToRaw: number[] } {
   const plainToRaw: number[] = [];
-  let plainText = '';
+  const plainChars: string[] = [];
   let i = 0;
 
   // Skip block-level prefix if any (headings, blockquotes, callouts, lists, tasks)
-  const blockPrefixMatch = raw.match(
-    /^(#{1,6}\s+|>\s*(?:\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*)?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/i
-  );
+  const blockPrefixMatch = RE_BLOCK_PREFIX.exec(raw);
   if (blockPrefixMatch) {
     i = blockPrefixMatch[0].length;
   }
 
   while (i < raw.length) {
-    // 1. Linked image or embedded image: [![alt](src)](target) or ![alt](src)
-    if (raw.slice(i).startsWith('![')) {
-      const imgMatch = raw.slice(i).match(/^!\[([^\]]*)\]\([^)]+\)/);
+    const ch = raw[i];
+
+    // 1. Linked image or embedded image: ![alt](src)
+    if (ch === '!' && raw[i + 1] === '[') {
+      RE_IMG_STICKY.lastIndex = i;
+      const imgMatch = RE_IMG_STICKY.exec(raw);
       if (imgMatch) {
         i += imgMatch[0].length;
         continue;
       }
     }
+
     // 2. WikiLink [[target|label]] or [[target]]
-    if (raw.slice(i).startsWith('[[')) {
-      const m = raw.slice(i).match(/^\[\[([^\]]+)\]\]/);
+    if (ch === '[' && raw[i + 1] === '[') {
+      RE_WIKILINK_STICKY.lastIndex = i;
+      const m = RE_WIKILINK_STICKY.exec(raw);
       if (m) {
         const parts = m[1].split('|');
         const label = (parts[1] || parts[0]).trim();
         const labelOffset = m[0].indexOf(label);
         for (let c = 0; c < label.length; c++) {
           plainToRaw.push(i + labelOffset + c);
-          plainText += label[c];
+          plainChars.push(label[c]);
         }
         i += m[0].length;
         continue;
       }
     }
+
     // 3. Custom pill [pill:...|label]
     if (
-      raw.slice(i).startsWith('[pill:') ||
-      raw.slice(i).startsWith('[status:') ||
-      raw.slice(i).startsWith('[priority:')
+      ch === '[' &&
+      (raw.startsWith('[pill:', i) ||
+        raw.startsWith('[status:', i) ||
+        raw.startsWith('[priority:', i))
     ) {
-      const m = raw
-        .slice(i)
-        .match(/^\[(?:pill|status|priority):(?:[a-zA-Z0-9#_-]+\|)?([^\]]+)\]/);
+      RE_PILL_STICKY.lastIndex = i;
+      const m = RE_PILL_STICKY.exec(raw);
       if (m) {
         const label = m[1];
         const labelOffset = m[0].indexOf(label);
         for (let c = 0; c < label.length; c++) {
           plainToRaw.push(i + labelOffset + c);
-          plainText += label[c];
+          plainChars.push(label[c]);
         }
         i += m[0].length;
         continue;
       }
     }
+
     // 4. Standard link [label](url)
-    if (raw[i] === '[' && !raw.slice(i).startsWith('[[')) {
-      const m = raw.slice(i).match(/^\[([^\]]+)\]\(([^)]+)\)/);
+    if (ch === '[' && raw[i + 1] !== '[') {
+      RE_MD_LINK_STICKY.lastIndex = i;
+      const m = RE_MD_LINK_STICKY.exec(raw);
       if (m) {
         const label = m[1];
         for (let c = 0; c < label.length; c++) {
           plainToRaw.push(i + 1 + c);
-          plainText += label[c];
+          plainChars.push(label[c]);
         }
         i += m[0].length;
         continue;
       }
     }
+
     // 5. Code `...`
-    if (raw[i] === '`') {
-      const m = raw.slice(i).match(/^(`+)(.*?)\1/);
+    if (ch === '`') {
+      RE_INLINE_CODE_STICKY.lastIndex = i;
+      const m = RE_INLINE_CODE_STICKY.exec(raw);
       if (m) {
         const codeText = m[2];
         for (let c = 0; c < codeText.length; c++) {
           plainToRaw.push(i + m[1].length + c);
-          plainText += codeText[c];
+          plainChars.push(codeText[c]);
         }
         i += m[0].length;
         continue;
       }
     }
+
     // 6. Display Math $$...$$
-    if (raw.slice(i).startsWith('$$')) {
+    if (ch === '$' && raw[i + 1] === '$') {
       const endIdx = raw.indexOf('$$', i + 2);
       if (endIdx !== -1) {
-        const inner = raw.slice(i + 2, endIdx);
-        for (let c = 0; c < inner.length; c++) {
-          plainToRaw.push(i + 2 + c);
-          plainText += inner[c];
+        for (let c = i + 2; c < endIdx; c++) {
+          plainToRaw.push(c);
+          plainChars.push(raw[c]);
         }
         i = endIdx + 2;
         continue;
       }
     }
+
     // 7. Inline Math $...$
-    if (raw[i] === '$' && raw[i + 1] !== '$' && raw[i + 1] !== ' ') {
+    if (ch === '$' && raw[i + 1] !== '$' && raw[i + 1] !== ' ') {
       const endIdx = raw.indexOf('$', i + 1);
       if (endIdx !== -1 && raw[endIdx - 1] !== ' ') {
-        const inner = raw.slice(i + 1, endIdx);
-        for (let c = 0; c < inner.length; c++) {
-          plainToRaw.push(i + 1 + c);
-          plainText += inner[c];
+        for (let c = i + 1; c < endIdx; c++) {
+          plainToRaw.push(c);
+          plainChars.push(raw[c]);
         }
         i = endIdx + 1;
         continue;
       }
     }
+
     // 8. Delimiters (bold italic, bold, strikethrough, italic)
-    if (raw.slice(i).startsWith('***') || raw.slice(i).startsWith('___')) {
+    if ((ch === '*' && raw.startsWith('***', i)) || (ch === '_' && raw.startsWith('___', i))) {
       i += 3;
       continue;
     }
-    if (raw.slice(i).startsWith('**') || raw.slice(i).startsWith('__')) {
+    if ((ch === '*' && raw[i + 1] === '*') || (ch === '_' && raw[i + 1] === '_')) {
       i += 2;
       continue;
     }
-    if (raw.slice(i).startsWith('~~')) {
+    if (ch === '~' && raw[i + 1] === '~') {
       i += 2;
       continue;
     }
-    if (raw[i] === '*' || raw[i] === '_') {
+    if (ch === '*' || ch === '_') {
       const prev = i > 0 ? raw[i - 1] : ' ';
       const next = i + 1 < raw.length ? raw[i + 1] : ' ';
       if (!(prev === ' ' && next === ' ')) {
@@ -336,11 +454,87 @@ export function buildMarkdownOffsetMap(raw: string): { plainText: string; plainT
 
     // Normal content character
     plainToRaw.push(i);
-    plainText += raw[i];
+    plainChars.push(ch);
     i++;
   }
 
-  return { plainText, plainToRaw };
+  return { plainText: plainChars.join(''), plainToRaw };
+}
+
+/**
+ * Helper: finds a single-line plain or raw text snippet inside fullContent[searchFrom..searchTo].
+ */
+function findSingleLineMarkdownRange(
+  fullContent: string,
+  targetLine: string,
+  searchFrom = 0,
+  searchTo = fullContent.length
+): { start: number; end: number } | null {
+  if (!targetLine) return null;
+
+  // Fast path: direct substring match within bounds
+  const directIdx = fullContent.indexOf(targetLine, searchFrom);
+  if (directIdx !== -1 && directIdx + targetLine.length <= searchTo) {
+    return { start: directIdx, end: directIdx + targetLine.length };
+  }
+
+  // Markdown-aware line scan within [searchFrom, searchTo]
+  let lineStart = searchFrom > 0 ? fullContent.lastIndexOf('\n', searchFrom - 1) + 1 : 0;
+  while (lineStart < searchTo) {
+    const nlIdx = fullContent.indexOf('\n', lineStart);
+    const lineEnd = nlIdx === -1 ? fullContent.length : nlIdx;
+    const lineLen = lineEnd - lineStart;
+
+    if (lineLen >= targetLine.length) {
+      const line = fullContent.slice(lineStart, lineEnd);
+      const { plainText, plainToRaw } = buildMarkdownOffsetMap(line);
+      const pIdx = plainText.indexOf(targetLine);
+      if (pIdx !== -1 && pIdx < plainToRaw.length) {
+        const rawStart = plainToRaw[pIdx];
+        const endPlainIdx = Math.min(plainToRaw.length - 1, pIdx + targetLine.length - 1);
+        const rawEnd = plainToRaw[endPlainIdx] + 1;
+        const absStart = lineStart + rawStart;
+        const absEnd = lineStart + rawEnd;
+        if (absStart >= searchFrom && absEnd <= searchTo) {
+          return { start: absStart, end: absEnd };
+        }
+      }
+    }
+
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+
+  return null;
+}
+
+/**
+ * Helper: finds the occurrence of `needle` in `haystack` closest to `expectedOffset`
+ * (or the first occurrence if `expectedOffset` is undefined).
+ */
+function findClosestOccurrence(
+  haystack: string,
+  needle: string,
+  expectedOffset?: number
+): number {
+  if (!needle) return -1;
+  const first = haystack.indexOf(needle);
+  if (first === -1 || expectedOffset === undefined) return first;
+
+  let best = first;
+  let bestDiff = Math.abs(first - expectedOffset);
+  let cur = haystack.indexOf(needle, first + 1);
+  while (cur !== -1) {
+    const diff = Math.abs(cur - expectedOffset);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = cur;
+    } else if (cur > expectedOffset && diff > bestDiff) {
+      break;
+    }
+    cur = haystack.indexOf(needle, cur + 1);
+  }
+  return best;
 }
 
 /**
@@ -437,26 +631,49 @@ export function findMarkdownSelection(
   }
 
   // C. Markdown-aware scan across lines in fullContent
-  const lines = fullContent.split('\n');
-  let curOffset = 0;
-  for (const line of lines) {
-    if (line.trim().length > 0) {
-      const { plainText, plainToRaw } = buildMarkdownOffsetMap(line);
-      const pIdx = plainText.indexOf(trimmed);
-      if (pIdx !== -1 && pIdx < plainToRaw.length) {
-        const rawStart = plainToRaw[pIdx];
-        const endPlainIdx = Math.min(plainToRaw.length - 1, pIdx + trimmed.length - 1);
-        const rawEnd = plainToRaw[endPlainIdx] + 1;
-        const start = curOffset + rawStart;
-        const end = curOffset + rawEnd;
-        return {
-          start,
-          end,
-          exact: fullContent.slice(start, end),
-        };
+  if (!trimmed.includes('\n')) {
+    const singleMatch = findSingleLineMarkdownRange(fullContent, trimmed);
+    if (singleMatch) {
+      return {
+        start: singleMatch.start,
+        end: singleMatch.end,
+        exact: fullContent.slice(singleMatch.start, singleMatch.end),
+      };
+    }
+  } else {
+    // Multi-line selection (e.g., large passage across paragraphs in Reader Mode):
+    // anchor via first and last non-empty lines in O(N) time.
+    const selectedLines = trimmed
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (selectedLines.length >= 2) {
+      const firstLine = selectedLines[0];
+      const lastLine = selectedLines[selectedLines.length - 1];
+      const firstMatch = findSingleLineMarkdownRange(fullContent, firstLine);
+      if (firstMatch) {
+        const searchLimit = Math.min(
+          fullContent.length,
+          firstMatch.start + trimmed.length * 2 + 1000
+        );
+        const lastMatch = findSingleLineMarkdownRange(
+          fullContent,
+          lastLine,
+          firstMatch.end,
+          searchLimit
+        );
+        if (lastMatch && lastMatch.end > firstMatch.start) {
+          const candidate = fullContent.slice(firstMatch.start, lastMatch.end);
+          if (stringSimilarity(candidate, trimmed, 0.45) >= 0.45) {
+            return {
+              start: firstMatch.start,
+              end: lastMatch.end,
+              exact: candidate,
+            };
+          }
+        }
       }
     }
-    curOffset += line.length + 1;
   }
 
   // D. Fallback: return start=0
@@ -542,58 +759,143 @@ export function matchQuoteSelector(
   // Tier 3.5: Markdown-Aware Syntax Matching
   const mdMatch = findMarkdownSelection(text, exact, { prefix, suffix });
   if (mdMatch && mdMatch.end > mdMatch.start && (mdMatch.start !== 0 || text.startsWith(exact))) {
-    return { start: mdMatch.start, end: mdMatch.end, score: 0.95 };
+    if (!exact.includes('\n') || stringSimilarity(mdMatch.exact, exact, 0.65) >= 0.65) {
+      return { start: mdMatch.start, end: mdMatch.end, score: 0.95 };
+    }
   }
 
   // Tier 4: Prefix/Suffix Boundary-Assisted Fuzzy Search
   if (prefix && suffix) {
-    const pPos = text.indexOf(prefix);
-    const sPos = text.indexOf(suffix, pPos !== -1 ? pPos + prefix.length : 0);
-    if (pPos !== -1 && sPos !== -1 && sPos >= pPos + prefix.length) {
+    const pPos = findClosestOccurrence(
+      text,
+      prefix,
+      expectedOffset !== undefined ? expectedOffset - prefix.length : undefined
+    );
+    if (pPos !== -1) {
       const start = pPos + prefix.length;
-      const end = sPos;
-      const candidate = text.slice(start, end);
-      const sim = stringSimilarity(candidate, exact);
-      if (sim >= 0.65) {
-        return { start, end, score: sim };
+      const minSpan = Math.floor(exact.length * 0.65);
+      const maxSpan = Math.ceil(exact.length / 0.65) + 16;
+      const sPos = text.indexOf(suffix, start);
+      if (sPos !== -1 && sPos >= start) {
+        const candLen = sPos - start;
+        if (candLen >= minSpan && candLen <= maxSpan) {
+          const candidate = text.slice(start, sPos);
+          const sim = stringSimilarity(candidate, exact, 0.65);
+          if (sim >= 0.65) {
+            return { start, end: sPos, score: sim };
+          }
+        }
       }
     }
   }
 
-  // Tier 5: Localized sliding-window fuzzy search around expectedOffset or prefix/suffix
-  if (exact.length >= 4) {
+  // Tier 4.5: Fast O(N) Head/Tail Endpoint Recovery for Long Passages
+  // Sliding-window edit distance is slow and ineffective for long passages;
+  // probe start/end anchors instead and verify with linear-time similarity.
+  if (exact.length > MAX_FUZZY_QUOTE_LENGTH) {
+    const probeLen = Math.min(48, Math.floor(exact.length / 4));
+    const headProbe = exact.slice(0, probeLen);
+    const tailProbe = exact.slice(exact.length - probeLen);
+
+    const headPos = findClosestOccurrence(text, headProbe, expectedOffset);
+    const expectedTail =
+      (headPos !== -1 ? headPos : expectedOffset ?? 0) + exact.length - probeLen;
+    const tailPos = findClosestOccurrence(text, tailProbe, expectedTail);
+
+    // Case 1: Both head and tail probes found in order within plausible span
+    if (headPos !== -1 && tailPos !== -1 && tailPos >= headPos) {
+      const start = headPos;
+      const end = tailPos + probeLen;
+      const spanLen = end - start;
+      if (spanLen >= exact.length * 0.5 && spanLen <= exact.length * 1.8) {
+        const candidate = text.slice(start, end);
+        const sim = stringSimilarity(candidate, exact, 0.65);
+        if (sim >= 0.65) {
+          return { start, end, score: sim };
+        }
+      }
+    }
+
+    // Case 2: Head probe found (tail may have been edited)
+    if (headPos !== -1) {
+      const start = headPos;
+      const end = Math.min(text.length, start + exact.length);
+      const candidate = text.slice(start, end);
+      const sim = stringSimilarity(candidate, exact, 0.65);
+      if (sim >= 0.65) {
+        return { start, end, score: sim };
+      }
+    }
+
+    // Case 3: Tail probe found (head may have been edited)
+    if (tailPos !== -1) {
+      const end = tailPos + probeLen;
+      const start = Math.max(0, end - exact.length);
+      const candidate = text.slice(start, end);
+      const sim = stringSimilarity(candidate, exact, 0.65);
+      if (sim >= 0.65) {
+        return { start, end, score: sim };
+      }
+    }
+
+    return null;
+  }
+
+  // Tier 5: Localized sliding-window fuzzy search for short quotes only
+  if (exact.length >= 4 && exact.length <= MAX_FUZZY_QUOTE_LENGTH) {
     let searchCenter = expectedOffset ?? 0;
-    if (prefix && text.indexOf(prefix) !== -1) {
-      searchCenter = text.indexOf(prefix) + prefix.length;
-    } else if (suffix && text.indexOf(suffix) !== -1) {
-      searchCenter = Math.max(0, text.indexOf(suffix) - exact.length);
+    if (prefix) {
+      const pIdx = findClosestOccurrence(
+        text,
+        prefix,
+        expectedOffset !== undefined ? expectedOffset - prefix.length : undefined
+      );
+      if (pIdx !== -1) {
+        searchCenter = pIdx + prefix.length;
+      }
+    } else if (suffix) {
+      const sIdx = findClosestOccurrence(
+        text,
+        suffix,
+        expectedOffset !== undefined ? expectedOffset + exact.length : undefined
+      );
+      if (sIdx !== -1) {
+        searchCenter = Math.max(0, sIdx - exact.length);
+      }
     }
 
     const windowStart = Math.max(0, searchCenter - 250);
     const windowEnd = Math.min(text.length, searchCenter + exact.length + 250);
     const candidateText = text.slice(windowStart, windowEnd);
 
+    const minThreshold = 0.65;
     let bestScore = 0;
     let bestLocalStart = -1;
     let bestLocalLen = exact.length;
 
-    // Search around length variations (-4 .. +4 characters)
+    // Search around length variations (-4 .. +4 characters) using branch-and-bound Levenshtein
     for (let lenOffset = -4; lenOffset <= 4; lenOffset++) {
       const len = exact.length + lenOffset;
       if (len <= 0 || len > candidateText.length) continue;
 
+      const maxLen = Math.max(len, exact.length);
       for (let i = 0; i <= candidateText.length - len; i++) {
+        const threshold = bestScore > minThreshold ? bestScore : minThreshold;
+        const maxDist = Math.floor((1 - threshold) * maxLen);
         const slice = candidateText.slice(i, i + len);
-        const sim = stringSimilarity(slice, exact);
-        if (sim > bestScore) {
-          bestScore = sim;
-          bestLocalStart = i;
-          bestLocalLen = len;
+        const dist = levenshteinDistance(slice, exact, maxDist);
+        if (dist <= maxDist) {
+          const sim = 1.0 - dist / maxLen;
+          if (sim > bestScore) {
+            bestScore = sim;
+            bestLocalStart = i;
+            bestLocalLen = len;
+          }
         }
       }
     }
 
-    if (bestScore >= 0.65 && bestLocalStart !== -1) {
+    if (bestScore >= minThreshold && bestLocalStart !== -1) {
       const start = windowStart + bestLocalStart;
       return { start, end: start + bestLocalLen, score: bestScore };
     }
@@ -614,7 +916,8 @@ export function matchQuoteSelector(
 export function reconcileAnchor(
   anchor: DualAnchor | any,
   ydocOrText: Y.Doc | string,
-  ytype?: Y.AbstractType<any>
+  ytype?: Y.AbstractType<any>,
+  precomputedText?: string
 ): ReconciledAnchorResult {
   if (!anchor) {
     return {
@@ -634,8 +937,12 @@ export function reconcileAnchor(
     currentText = ydocOrText;
   } else if (ydocOrText instanceof Y.Doc) {
     ydoc = ydocOrText;
-    const type = ytype || ydoc.getText('content');
-    currentText = type.toString();
+    if (precomputedText !== undefined) {
+      currentText = precomputedText;
+    } else {
+      const type = ytype || ydoc.getText('content');
+      currentText = type.toString();
+    }
   }
 
   const quote: W3CQuoteSelector | undefined = anchor.quote || (anchor.exact ? {
@@ -664,7 +971,11 @@ export function reconcileAnchor(
         const drift = startIdx - originalOffset;
 
         const isExactMatch = !quote || slice === quote.exact;
-        const confidence = isExactMatch ? 1.0 : (quote ? Math.max(0.70, stringSimilarity(slice, quote.exact)) : 0.95);
+        const confidence = isExactMatch
+          ? 1.0
+          : quote
+          ? Math.max(0.7, stringSimilarity(slice, quote.exact, 0.7))
+          : 0.95;
 
         const updatedAnchor: DualAnchor = {
           ...anchor,
@@ -767,7 +1078,22 @@ export function reconcileAnchor(
 }
 
 /**
+ * Returns true if a review item is already resolved/closed and does not need
+ * document location reconciliation.
+ */
+export function isResolvedReviewItem(item: { status?: string }): boolean {
+  return (
+    item.status === 'RESOLVED' ||
+    item.status === 'ARCHIVED' ||
+    item.status === 'ACCEPTED' ||
+    item.status === 'REJECTED'
+  );
+}
+
+/**
  * Batch reconciles all open comments and suggestions when a document is opened.
+ * Resolved/archived comments and accepted/rejected suggestions are skipped without
+ * performing location resolution.
  */
 export function reconcileDocumentReviewItems<T extends CommentRecord | SuggestionRecord>(
   items: T[],
@@ -781,8 +1107,30 @@ export function reconcileDocumentReviewItems<T extends CommentRecord | Suggestio
   let orphanedCount = 0;
   let driftedCount = 0;
 
+  let precomputedText: string | undefined;
+  if (typeof ydocOrText === 'string') {
+    precomputedText = ydocOrText;
+  } else if (ydocOrText instanceof Y.Doc) {
+    const type = ytype || ydocOrText.getText('content');
+    precomputedText = type.toString();
+  }
+
   const reconciledItems = items.map((item) => {
-    const reconciled = reconcileAnchor(item.anchor, ydocOrText, ytype);
+    if (isResolvedReviewItem(item)) {
+      return {
+        ...item,
+        reconciled: {
+          status: 'skipped' as ReconciliationStatus,
+          range: null,
+          text: null,
+          drift: 0,
+          confidence: 0,
+          updatedAnchor: item.anchor,
+        },
+      };
+    }
+
+    const reconciled = reconcileAnchor(item.anchor, ydocOrText, ytype, precomputedText);
     if (reconciled.status === 'orphaned') {
       orphanedCount++;
     } else if (reconciled.drift !== 0) {

@@ -1977,7 +1977,9 @@ export const ReaderPage: React.FC = () => {
 
   const effectiveComments = useMemo(() => {
     if (isHistorical) return [];
-    return showReviews && showInTextReviews ? comments : [];
+    return showReviews && showInTextReviews
+      ? comments.filter((c) => !c.parent_id && c.status === 'OPEN')
+      : [];
   }, [isHistorical, showReviews, showInTextReviews, comments]);
 
   // Render markdown content into rich blocks with IDs on headings
@@ -2684,7 +2686,7 @@ export function renderMarkdown(
   }
 
   const rootComments = comments
-    .filter((c) => !c.parent_id && c.status !== 'ARCHIVED')
+    .filter((c) => !c.parent_id && c.status === 'OPEN')
     .map((c) => {
       let targetPos = -1;
       const reconciled = reconcileAnchor(c.anchor, content);
@@ -2735,11 +2737,11 @@ export function renderMarkdown(
 
   const commentQuotes = rootComments
     .map((rc) => rc.quote)
-    .filter((q): q is string => Boolean(q && q.trim().length >= 2));
+    .filter((q): q is string => Boolean(q && !q.includes('\n') && q.trim().length >= 2));
 
   const suggestionQuotes = activeSuggestions
     .map((as) => as.quote)
-    .filter((q): q is string => Boolean(q && q.trim().length >= 2));
+    .filter((q): q is string => Boolean(q && !q.includes('\n') && q.trim().length >= 2));
 
   const allRawQuotes = [...commentQuotes, ...suggestionQuotes];
   const allStrippedQuotes = allRawQuotes

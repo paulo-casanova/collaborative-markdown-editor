@@ -737,6 +737,52 @@ describe('Reader Mode Suggestion Archiving (Accepted, Rejected, Pending)', () =>
     expect(containersPending[0]?.props?.children?.[0]?.props?.['data-sugg-id']).toBe('sugg-pending');
   });
 
+  it('only resolves and renders OPEN comments inline in reader view, skipping RESOLVED comments', async () => {
+    const { renderMarkdown } = await import('../../src/pages/ReaderPage');
+
+    const sampleDoc = '# Document\n\nAlpha paragraph.\n\nBeta paragraph.';
+    const openComment: any = {
+      id: 'c-open',
+      document_id: 'doc-1',
+      parent_id: null,
+      content: 'Open comment',
+      status: 'OPEN',
+      created_at: new Date().toISOString(),
+      anchor: { quote: { exact: 'Alpha paragraph.' }, offset: sampleDoc.indexOf('Alpha paragraph.') },
+    };
+    const resolvedComment: any = {
+      id: 'c-resolved',
+      document_id: 'doc-1',
+      parent_id: null,
+      content: 'Resolved comment',
+      status: 'RESOLVED',
+      created_at: new Date().toISOString(),
+      anchor: { quote: { exact: 'Beta paragraph.' }, offset: sampleDoc.indexOf('Beta paragraph.') },
+    };
+
+    const renderComment = (c: any) => (
+      <div key={c.id} data-testid="test-comment-card" data-comment-id={c.id}>{c.content}</div>
+    );
+
+    const elements = renderMarkdown(
+      sampleDoc,
+      () => {},
+      null,
+      '',
+      sampleDoc,
+      '',
+      false,
+      [openComment, resolvedComment],
+      renderComment
+    );
+
+    const json = JSON.stringify(elements);
+    expect(json).toContain('c-open');
+    expect(json).not.toContain('c-resolved');
+    // Beta paragraph should not have a comment highlight mark
+    expect(json).toContain('Alpha paragraph.');
+  });
+
   it('renders indented display math (e.g. in list items like 6.4) and multiline matrices without KaTeX errors', async () => {
     const { renderMarkdown } = await import('../../src/pages/ReaderPage');
     const { renderToStaticMarkup } = await import('react-dom/server');

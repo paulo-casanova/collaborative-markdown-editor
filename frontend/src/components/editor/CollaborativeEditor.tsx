@@ -558,9 +558,16 @@ export const CollaborativeEditor: React.FC<CollaborativeEditorProps> = ({
     });
   }, []);
 
-  // Subscribe to review store updates (comments, suggestions, status updates)
+  // Subscribe to review store updates (only rebuild decorations when inline review data/visibility changes)
   useEffect(() => {
-    return useReviewStore.subscribe(() => {
+    return useReviewStore.subscribe((state, prev) => {
+      if (
+        state.comments === prev.comments &&
+        state.suggestions === prev.suggestions &&
+        state.showInTextReviews === prev.showInTextReviews
+      ) {
+        return;
+      }
       const view = adapterRef.current?.getView?.();
       if (view) {
         view.dispatch({ effects: forceReviewRebuild.of(true) });

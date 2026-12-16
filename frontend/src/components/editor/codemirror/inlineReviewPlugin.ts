@@ -649,26 +649,35 @@ function buildInlineReviewDecorations(
   isDark: boolean = false,
   canComment: boolean = true
 ): DecorationSet {
-  const builder = new RangeSetBuilder<Decoration>();
-  const doc = state.doc;
-  const docText = doc.toString();
-  const ydoc = provider?.ydoc;
-
-  const { comments, suggestions, showResolved, showInTextReviews } = useReviewStore.getState();
+  const { comments, suggestions, showInTextReviews } = useReviewStore.getState();
   if (showInTextReviews === false) {
     return Decoration.none;
   }
 
+  // Only resolve locations for open comments and pending suggestions;
+  // resolved comments stay accessible in the Review Sidebar without resolving text positions.
+  const activeSuggestions = suggestions.filter((s) => s.status === 'PENDING');
+  const activeComments = comments.filter((c) => !c.parent_id && c.status === 'OPEN');
+
+  if (activeSuggestions.length === 0 && activeComments.length === 0) {
+    return Decoration.none;
+  }
+
+  const builder = new RangeSetBuilder<Decoration>();
+  const doc = state.doc;
+  const ydoc = provider?.ydoc;
+  const ytext = ydoc ? ydoc.getText('content') : undefined;
+  const currentText = ytext ? ytext.toString() : doc.toString();
+
   const items: ReviewDecoItem[] = [];
 
   // 1. Process Suggestions: Diff Blocks and Anchor Marks (only pending suggestions appear inline)
-  const activeSuggestions = suggestions.filter((s) => s.status === 'PENDING');
-
   for (const suggestion of activeSuggestions) {
     const reconciled = reconcileAnchor(
       suggestion.anchor,
-      ydoc || docText,
-      ydoc ? ydoc.getText('content') : undefined
+      ydoc || currentText,
+      ytext,
+      currentText
     );
     const range = reconciled.range;
     if (!range) continue;
@@ -705,19 +714,13 @@ function buildInlineReviewDecorations(
     });
   }
 
-  // 2. Process Threaded Comments: Discussion Threads and Anchor Marks
-  const activeComments = comments.filter(
-    (c) => c.status !== 'ARCHIVED' && (showResolved || c.status === 'OPEN')
-  );
-
+  // 2. Process Threaded Comments: Discussion Threads and Anchor Marks (open root comments only)
   for (const comment of activeComments) {
-    // Only anchor root comments (replies are displayed inside their thread)
-    if (comment.parent_id) continue;
-
     const reconciled = reconcileAnchor(
       comment.anchor,
-      ydoc || docText,
-      ydoc ? ydoc.getText('content') : undefined
+      ydoc || currentText,
+      ytext,
+      currentText
     );
     const range = reconciled.range;
     if (!range) continue;
