@@ -312,8 +312,18 @@ export function buildLivePreviewDecorations(
   };
 
   // 3. Multiline Blocks: Display Math ($$...$$)
+  // Full-line display math blocks are processed before tables; inline $$...$$ spans are
+  // deferred until after tables so display math inside table cells does not prevent
+  // TableBlockWidget from rendering the table.
   let match: RegExpExecArray | null;
   const mathRegex = /\$\$([\s\S]*?)\$\$/g;
+  const deferredInlineDisplayMath: {
+    from: number;
+    to: number;
+    latex: string;
+    inQuote: boolean;
+    sameLine: boolean;
+  }[] = [];
   while ((match = mathRegex.exec(docText)) !== null) {
     const from = match.index;
     const to = from + match[0].length;
@@ -323,10 +333,24 @@ export function buildLivePreviewDecorations(
       continue;
     }
 
+    const startLine = doc.lineAt(from);
+    const endLine = doc.lineAt(to);
+    const isFullLines = from === startLine.from && to === endLine.to;
+    const inQuote = isRangeInQuote(from, to);
+
+    if (!isFullLines) {
+      deferredInlineDisplayMath.push({
+        from,
+        to,
+        latex,
+        inQuote,
+        sameLine: startLine.number === endLine.number,
+      });
+      continue;
+    }
+
     // Math blocks inside quotes should not be formatted as KaTeX: show as monospace
-    if (isRangeInQuote(from, to)) {
-      const startLine = doc.lineAt(from);
-      const endLine = doc.lineAt(to);
+    if (inQuote) {
       if (startLine.number === endLine.number) {
         items.push({
           from,
@@ -339,29 +363,14 @@ export function buildLivePreviewDecorations(
 
     const cursorInside = cursorTo >= from && cursorFrom <= to;
     if (!cursorInside && latex.length > 0) {
-      // Single-line $$...$$ inside text vs multiline block
-      const startLine = doc.lineAt(from);
-      const endLine = doc.lineAt(to);
-      const isFullLines =
-        from === startLine.from && to === endLine.to;
-      if (isFullLines) {
-        addReplace(
-          from,
-          to,
-          Decoration.replace({
-            widget: new MathBlockWidget(latex, from, to),
-            block: true,
-          })
-        );
-      } else {
-        addReplace(
-          from,
-          to,
-          Decoration.replace({
-            widget: new InlineMathWidget(latex, from, to),
-          })
-        );
-      }
+      addReplace(
+        from,
+        to,
+        Decoration.replace({
+          widget: new MathBlockWidget(latex, from, to),
+          block: true,
+        })
+      );
     }
   }
 
@@ -428,6 +437,33 @@ export function buildLivePreviewDecorations(
       }
     }
     tableScanIdx++;
+  }
+
+  // 3.6 Deferred inline $$...$$ spans outside replaced tables/blocks
+  for (const dm of deferredInlineDisplayMath) {
+    if (isOverlappingReplaced(dm.from, dm.to)) {
+      continue;
+    }
+    if (dm.inQuote) {
+      if (dm.sameLine) {
+        items.push({
+          from: dm.from,
+          to: dm.to,
+          deco: Decoration.mark({ class: 'cme-live-code font-mono' }),
+        });
+      }
+      continue;
+    }
+    const cursorInside = cursorTo >= dm.from && cursorFrom <= dm.to;
+    if (!cursorInside && dm.latex.length > 0) {
+      addReplace(
+        dm.from,
+        dm.to,
+        Decoration.replace({
+          widget: new InlineMathWidget(dm.latex, dm.from, dm.to),
+        })
+      );
+    }
   }
 
   const activeListIndents: number[] = [0];

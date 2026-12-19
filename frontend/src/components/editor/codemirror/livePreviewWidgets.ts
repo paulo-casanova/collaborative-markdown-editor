@@ -2313,7 +2313,7 @@ export function renderCellContent(
   }
 
   const tokenRegex =
-    /((?<!`)(?:`+).*?(?:`+)(?!`)|(?<!!)\[!\[([^\]]*)\]\(([^)\n]+)\)\]\(([^)\n]+)\)|(?<![\$\\])\$(?!\s|\$)([^\$\n]+?)(?<!\s|\$)\$(?!\$)|(?<!!)\[(?:pill|status|priority):(?:[a-zA-Z0-9#_-]+\|)?[^\]\n]+\]|(?<!\!)\[\[([^\]]+)\]\]|(?<!!)\[([^\][\n]+)\]\(([^)\n]+)\)|~~[^~\n]+~~|\*\*\*+[^*\n]+\*\*\*+|___+[^_\n]+___+|\*\*(?!\s)(?:[^\*\n]|\*[^\*\n]+?\*)+?\*\*(?!\*)|(?<![a-zA-Z0-9_])__(?!\s)(?:[^_\n]|_[^_\n]+?_)+?__(?![a-zA-Z0-9_])|(?<!\*)\*(?!\s)(?:[^\*\n]|\*\*[^\*\n]+?\*\*)+?(?<!\s)\*(?!\*)|(?<![a-zA-Z0-9_])_(?!\s)(?:[^_\n]|__[^\n]+?__|\*\*[^\n]+?\*\*)+?(?<!\s)_(?![a-zA-Z0-9_]))/g;
+    /((?<!`)(?:`+).*?(?:`+)(?!`)|(?<!!)\[!\[[^\]]*\]\([^)\n]+\)\]\([^)\n]+\)|(?<![\$\\])\$\$(?!\$)[^\$\n]+?(?<!\$)\$\$(?!\$)|(?<![\$\\])\$(?!\s|\$)[^\$\n]+?(?<!\s|\$)\$(?!\$)|(?<!!)\[(?:pill|status|priority):(?:[a-zA-Z0-9#_-]+\|)?[^\]\n]+\]|(?<!\!)\[\[[^\]]+\]\]|(?<!!)\[[^\][\n]+\]\([^)\n]+\)|~~[^~\n]+~~|\*\*\*+[^*\n]+\*\*\*+|___+[^_\n]+___+|\*\*(?!\s)(?:[^\*\n]|\*[^\*\n]+?\*)+?\*\*(?!\*)|(?<![a-zA-Z0-9_])__(?!\s)(?:[^_\n]|_[^_\n]+?_)+?__(?![a-zA-Z0-9_])|(?<!\*)\*(?!\s)(?:[^\*\n]|\*\*[^\*\n]+?\*\*)+?(?<!\s)\*(?!\*)|(?<![a-zA-Z0-9_])_(?!\s)(?:[^_\n]|__[^\n]+?__|\*\*[^\n]+?\*\*)+?(?<!\s)_(?![a-zA-Z0-9_]))/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -2324,12 +2324,29 @@ export function renderCellContent(
     }
     const token = match[0];
 
-    // 1. Math: $inline$
-    if (match[2] && token.startsWith('$') && token.endsWith('$')) {
+    // 1. Display Math: $$formula$$
+    if (token.startsWith('$$') && token.endsWith('$$') && token.length > 4) {
+      const latex = token.slice(2, -2).trim();
+      if (latex.length > 0) {
+        const mathSpan = document.createElement('span');
+        mathSpan.className = 'inline-math-cell katex-display-inline';
+        try {
+          katex.render(latex, mathSpan, { throwOnError: false, displayMode: true });
+        } catch {
+          mathSpan.textContent = token;
+        }
+        container.appendChild(mathSpan);
+      } else {
+        container.appendChild(document.createTextNode(token));
+      }
+    }
+    // 1b. Inline Math: $inline$
+    else if (token.startsWith('$') && token.endsWith('$') && token.length > 2) {
+      const latex = token.slice(1, -1);
       const mathSpan = document.createElement('span');
       mathSpan.className = 'inline-math-cell';
       try {
-        katex.render(match[2], mathSpan, { throwOnError: false, displayMode: false });
+        katex.render(latex, mathSpan, { throwOnError: false, displayMode: false });
       } catch {
         mathSpan.textContent = token;
       }
