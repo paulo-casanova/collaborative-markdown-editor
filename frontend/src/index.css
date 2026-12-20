@@ -11,6 +11,18 @@ body,
   overflow: hidden;
 }
 
+/* Disable OpenType programming ligatures (e.g., =<, <=, =>, !=) in code and monospace text */
+code,
+pre,
+kbd,
+samp,
+.font-mono,
+.cme-live-code,
+.cme-mono-line {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
 :root,
 [data-theme="light"] {
   --cme-bg-base: #ffffff;
