@@ -109,9 +109,15 @@ import {
 import { parsePillSyntax, resolvePillStyle } from '../utils/pillUtils';
 import { parseImageDimensionAndAlt, getImageStyles, parseImageTarget } from '../utils/imageDimensions';
 import { splitTableRow, parseTableAlignments } from '../utils/tableUtils';
+import {
+  type ReaderFontMode,
+  type ReaderWidthMode,
+  getReaderPreferencesForDoc,
+  setReaderDocumentPreference,
+} from '../utils/readerPreferences';
 
-type FontMode = 'sans' | 'serif' | 'mono';
-type WidthMode = 'standard' | 'full';
+type FontMode = ReaderFontMode;
+type WidthMode = ReaderWidthMode;
 
 const EMPTY_COMMENTS: CommentRecord[] = [];
 const EMPTY_SUGGESTIONS: SuggestionRecord[] = [];
@@ -384,8 +390,12 @@ export const ReaderPage: React.FC = () => {
     };
   }, []);
   const [showReviews, setShowReviews] = useState(true);
-  const [fontMode, setFontMode] = useState<FontMode>('serif');
-  const [widthMode, setWidthMode] = useState<WidthMode>('standard');
+  const [fontMode, setFontMode] = useState<FontMode>(
+    () => getReaderPreferencesForDoc([rawTarget]).fontMode
+  );
+  const [widthMode, setWidthMode] = useState<WidthMode>(
+    () => getReaderPreferencesForDoc([rawTarget]).widthMode
+  );
   const [showFindBar, setShowFindBar] = useState(false);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [linkValVer, setLinkValVer] = useState(0);
@@ -466,6 +476,14 @@ export const ReaderPage: React.FC = () => {
 
   // Query reviews for the overlay
   const docId = document?.id || '';
+  const docPath = document?.path || '';
+
+  // Sync per-document viewer preferences (falling back to global defaults) whenever the active document changes
+  useEffect(() => {
+    const resolved = getReaderPreferencesForDoc([docId, docPath, rawTarget]);
+    setFontMode(resolved.fontMode);
+    setWidthMode(resolved.widthMode);
+  }, [docId, docPath, rawTarget]);
   const { data: commentsData } = useQuery({
     queryKey: ['reader-comments', docId],
     queryFn: () => (docId ? fetchDocumentComments(docId) : Promise.resolve([])),
@@ -2066,6 +2084,17 @@ export const ReaderPage: React.FC = () => {
   const containerWidthClass = widthMode === 'full' ? 'max-w-none w-full' : 'max-w-7xl mx-auto';
   const widthClass = widthMode === 'full' ? 'max-w-none w-full' : 'max-w-4xl mx-auto';
 
+  const prefStorageKey = document.id || document.path || rawTarget;
+  const handleSetFontMode = (nextFont: FontMode) => {
+    setFontMode(nextFont);
+    setReaderDocumentPreference(prefStorageKey, { fontMode: nextFont });
+  };
+  const handleToggleWidthMode = () => {
+    const nextWidth: WidthMode = widthMode === 'standard' ? 'full' : 'standard';
+    setWidthMode(nextWidth);
+    setReaderDocumentPreference(prefStorageKey, { widthMode: nextWidth });
+  };
+
   return (
     <div className="h-full flex overflow-hidden bg-cme-bg-base text-cme-text-base">
       <div
@@ -2115,35 +2144,38 @@ export const ReaderPage: React.FC = () => {
             {/* Font Style Switcher */}
             <div className="hidden md:flex items-center border border-cme-border-base rounded-lg p-0.5 bg-cme-bg-surface text-xs">
               <button
-                onClick={() => setFontMode('sans')}
+                onClick={() => handleSetFontMode('sans')}
                 className={`px-2 py-1 rounded font-sans transition-colors ${
                   fontMode === 'sans'
                     ? 'bg-cme-primary text-white font-medium'
                     : 'text-cme-text-muted hover:text-cme-text-base'
                 }`}
                 title="Sans-serif typography"
+                data-testid="reader-font-sans"
               >
                 Sans
               </button>
               <button
-                onClick={() => setFontMode('serif')}
+                onClick={() => handleSetFontMode('serif')}
                 className={`px-2 py-1 rounded font-serif transition-colors ${
                   fontMode === 'serif'
                     ? 'bg-cme-primary text-white font-medium'
                     : 'text-cme-text-muted hover:text-cme-text-base'
                 }`}
                 title="Serif typography"
+                data-testid="reader-font-serif"
               >
                 Serif
               </button>
               <button
-                onClick={() => setFontMode('mono')}
+                onClick={() => handleSetFontMode('mono')}
                 className={`px-2 py-1 rounded font-mono transition-colors ${
                   fontMode === 'mono'
                     ? 'bg-cme-primary text-white font-medium'
                     : 'text-cme-text-muted hover:text-cme-text-base'
                 }`}
                 title="Monospace typography"
+                data-testid="reader-font-mono"
               >
                 Mono
               </button>
@@ -2151,7 +2183,7 @@ export const ReaderPage: React.FC = () => {
 
             {/* Width Toggle */}
             <button
-              onClick={() => setWidthMode(widthMode === 'standard' ? 'full' : 'standard')}
+              onClick={handleToggleWidthMode}
               className={`p-1.5 rounded-lg border transition-colors hidden sm:flex ${
                 widthMode === 'full'
                   ? 'bg-cme-primary text-white border-cme-primary shadow-sm'

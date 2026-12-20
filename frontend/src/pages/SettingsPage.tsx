@@ -1,11 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Sun, Moon, BookOpen, Monitor, Key, User, Lock, CheckCircle2, AlertCircle, ShieldAlert, Layers } from 'lucide-react';
+import { Sun, Moon, BookOpen, Monitor, Key, User, Lock, CheckCircle2, AlertCircle, ShieldAlert, Layers, Type, Maximize2, RotateCcw } from 'lucide-react';
 import { useThemeStore, ThemeMode } from '../stores/themeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { fetchCurrentUser, updateCurrentUserProfile } from '../api/auth';
 import { Badge } from '../components/common/Badge';
+import {
+  type ReaderFontMode,
+  type ReaderWidthMode,
+  getReaderGlobalDefaults,
+  setReaderGlobalDefaults,
+  getReaderDocumentOverrideCount,
+  clearReaderDocumentPreferences,
+} from '../utils/readerPreferences';
 
 export const SettingsPage: React.FC = () => {
   const { mode, setMode } = useThemeStore();
@@ -40,6 +48,27 @@ export const SettingsPage: React.FC = () => {
 
   const [tabLimitInput, setTabLimitInput] = useState<number>(maxOpenTabs || 2);
   const [tabLimitFeedback, setTabLimitFeedback] = useState<string | null>(null);
+
+  const [readerDefaults, setReaderDefaults] = useState(() => getReaderGlobalDefaults());
+  const [readerOverrideCount, setReaderOverrideCount] = useState(() => getReaderDocumentOverrideCount());
+  const [readerPrefsFeedback, setReaderPrefsFeedback] = useState<string | null>(null);
+
+  const handleSetReaderDefaultFont = (fontMode: ReaderFontMode) => {
+    const next = setReaderGlobalDefaults({ fontMode });
+    setReaderDefaults(next);
+  };
+
+  const handleSetReaderDefaultWidth = (widthMode: ReaderWidthMode) => {
+    const next = setReaderGlobalDefaults({ widthMode });
+    setReaderDefaults(next);
+  };
+
+  const handleResetReaderOverrides = () => {
+    clearReaderDocumentPreferences();
+    setReaderOverrideCount(0);
+    setReaderPrefsFeedback('Cleared all per-document viewer overrides.');
+    setTimeout(() => setReaderPrefsFeedback(null), 3000);
+  };
 
   useEffect(() => {
     if (user) {
@@ -242,6 +271,113 @@ export const SettingsPage: React.FC = () => {
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{tabLimitFeedback}</span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Reader Mode Defaults */}
+      <section className="space-y-4 pt-4 border-t border-cme-border-base">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-cme-text-subtle">
+          Reader Mode Defaults
+        </h2>
+
+        <div className="p-5 rounded-xl border border-cme-border-base bg-cme-bg-surface space-y-5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 max-w-md">
+              <div className="flex items-center gap-2">
+                <Type className="w-4 h-4 text-cme-primary" />
+                <span className="font-semibold text-xs text-cme-text-base">Default Font</span>
+              </div>
+              <p className="text-[11px] text-cme-text-muted leading-relaxed">
+                Fallback typography for documents opened in Viewer mode that don&apos;t have a per-document font saved.
+              </p>
+            </div>
+
+            <div className="inline-flex items-center border border-cme-border-base rounded-lg p-0.5 bg-cme-bg-subtle shrink-0">
+              {(['sans', 'serif', 'mono'] as ReaderFontMode[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => handleSetReaderDefaultFont(f)}
+                  data-testid={`settings-reader-font-${f}`}
+                  className={`px-3 py-1.5 rounded-md text-xs transition-colors ${
+                    f === 'serif' ? 'font-serif' : f === 'mono' ? 'font-mono' : 'font-sans'
+                  } ${
+                    readerDefaults.fontMode === f
+                      ? 'bg-cme-primary text-white font-medium shadow-xs'
+                      : 'text-cme-text-muted hover:text-cme-text-base'
+                  }`}
+                >
+                  {f === 'sans' ? 'Sans' : f === 'serif' ? 'Serif' : 'Mono'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-cme-border-base/60">
+            <div className="space-y-1 max-w-md">
+              <div className="flex items-center gap-2">
+                <Maximize2 className="w-4 h-4 text-cme-primary" />
+                <span className="font-semibold text-xs text-cme-text-base">Default Width</span>
+              </div>
+              <p className="text-[11px] text-cme-text-muted leading-relaxed">
+                Fallback column width for documents in Viewer mode. Changes made in the viewer toolbar are remembered per document.
+              </p>
+            </div>
+
+            <div className="inline-flex items-center border border-cme-border-base rounded-lg p-0.5 bg-cme-bg-subtle shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSetReaderDefaultWidth('standard')}
+                data-testid="settings-reader-width-standard"
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors ${
+                  readerDefaults.widthMode === 'standard'
+                    ? 'bg-cme-primary text-white font-medium shadow-xs'
+                    : 'text-cme-text-muted hover:text-cme-text-base'
+                }`}
+              >
+                Standard
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetReaderDefaultWidth('full')}
+                data-testid="settings-reader-width-full"
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors ${
+                  readerDefaults.widthMode === 'full'
+                    ? 'bg-cme-primary text-white font-medium shadow-xs'
+                    : 'text-cme-text-muted hover:text-cme-text-base'
+                }`}
+              >
+                Expanded
+              </button>
+            </div>
+          </div>
+
+          {readerOverrideCount > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-cme-border-base/60">
+              <p className="text-[11px] text-cme-text-muted">
+                {readerOverrideCount} {readerOverrideCount === 1 ? 'document has' : 'documents have'} custom viewer font or width settings saved locally.
+              </p>
+              <button
+                type="button"
+                onClick={handleResetReaderOverrides}
+                data-testid="settings-reader-reset-overrides"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cme-border-base bg-cme-bg-subtle hover:bg-cme-bg-hover text-cme-text-base text-xs font-medium transition-colors shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Per-Document Overrides</span>
+              </button>
+            </div>
+          )}
+
+          {readerPrefsFeedback && (
+            <div
+              className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs"
+              data-testid="reader-prefs-feedback"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{readerPrefsFeedback}</span>
             </div>
           )}
         </div>
