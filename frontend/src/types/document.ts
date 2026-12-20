@@ -48,7 +48,9 @@ export interface SearchResult {
   path: string;
   title: string;
   snippet: string;
+  match_type?: 'title' | 'path' | 'content' | string;
   updated_at: string;
+  is_bundle?: boolean;
 }
 
 export interface BreadcrumbItem {

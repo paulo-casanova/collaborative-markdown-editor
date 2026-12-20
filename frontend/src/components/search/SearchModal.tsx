@@ -6,6 +6,43 @@ import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { searchDocuments } from '../../api/documents';
 import { SearchResult } from '../../types/document';
 
+/**
+ * Computes case-insensitive [start, end) highlight ranges for partial path-segment
+ * queries like "foo/bar" matching "foo/bar.md", "myfoo/mybar.md", or "myfoobar/foobar.md".
+ */
+export function computePathMatchRanges(path: string, term: string): Array<[number, number]> {
+  const trimmed = term.trim();
+  if (!trimmed || !path) return [];
+
+  const lpath = path.toLowerCase();
+  const lterm = trimmed.toLowerCase();
+  const segments = lterm.split('/').filter((s) => s.length > 0);
+  if (segments.length === 0) {
+    return [];
+  }
+
+  const ranges: Array<[number, number]> = [];
+  let pos = 0;
+
+  for (let i = 0; i < segments.length; i++) {
+    if (i > 0) {
+      const slashIdx = lpath.indexOf('/', pos);
+      if (slashIdx === -1) return [];
+      pos = slashIdx + 1;
+    }
+    const found = lpath.indexOf(segments[i], pos);
+    if (found === -1) return [];
+    ranges.push([found, found + segments[i].length]);
+    pos = found + segments[i].length;
+  }
+
+  if (lterm.endsWith('/') && lpath.indexOf('/', pos) === -1) {
+    return [];
+  }
+
+  return ranges;
+}
+
 export const SearchModal: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -134,6 +171,30 @@ export const SearchModal: React.FC = () => {
     );
   };
 
+  // Helper to highlight partial path-segment matches (e.g., "foo/bar" in "myfoo/mybar.md")
+  const highlightPathMatch = (pathText: string, term: string) => {
+    const ranges = computePathMatchRanges(pathText, term);
+    if (ranges.length === 0) return pathText;
+
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    ranges.forEach(([start, end], i) => {
+      if (start > cursor) {
+        nodes.push(pathText.slice(cursor, start));
+      }
+      nodes.push(
+        <mark key={i} className="bg-amber-500/20 text-amber-500 font-medium px-0.5 rounded">
+          {pathText.slice(start, end)}
+        </mark>
+      );
+      cursor = end;
+    });
+    if (cursor < pathText.length) {
+      nodes.push(pathText.slice(cursor));
+    }
+    return nodes;
+  };
+
   if (!searchModalOpen) return null;
 
   return (
@@ -157,8 +218,8 @@ export const SearchModal: React.FC = () => {
             onKeyDown={handleInputKeyDown}
             placeholder={
               searchTitleOnly
-                ? 'Search documents by title...'
-                : 'Search documents by title, path, or content...'
+                ? 'Search files by title or path (e.g. foo/bar)...'
+                : 'Search documents by title, path (e.g. foo/bar), or content...'
             }
             className="flex-1 bg-transparent text-sm text-cme-text-base placeholder-cme-text-muted focus:outline-none"
             data-testid="search-modal-input"
@@ -205,14 +266,14 @@ export const SearchModal: React.FC = () => {
                   : 'text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-subtle'
               }`}
             >
-              <span>Title Only</span>
+              <span>Title &amp; Path</span>
               <kbd className="text-[10px] font-mono px-1 py-0.2 rounded bg-cme-bg-subtle border border-cme-border-base text-cme-text-subtle">
                 ⌘⇧K
               </kbd>
             </button>
           </div>
           <span className="text-[11px] text-cme-text-muted hidden sm:inline">
-            {searchTitleOnly ? 'Searching document titles' : 'Searching full text index'}
+            {searchTitleOnly ? 'Searching titles and file paths' : 'Searching full text index'}
           </span>
         </div>
 
@@ -239,8 +300,11 @@ export const SearchModal: React.FC = () => {
                       <span className="font-semibold text-xs text-cme-text-base truncate">
                         {highlightMatch(item.title, query)}
                       </span>
-                      <span className="text-[11px] text-cme-text-muted truncate max-w-[200px]">
-                        {item.path}
+                      <span
+                        className="text-[11px] text-cme-text-muted truncate max-w-[260px]"
+                        title={item.path}
+                      >
+                        {highlightPathMatch(item.path, query)}
                       </span>
                     </div>
                     {isSelected && (
@@ -253,7 +317,13 @@ export const SearchModal: React.FC = () => {
 
                   {item.snippet && (
                     <p className="text-xs text-cme-text-muted line-clamp-2 leading-relaxed bg-cme-bg-subtle/50 p-2 rounded-lg font-mono text-[11px]">
-                      {highlightMatch(item.snippet, query)}
+                      {item.match_type === 'path' && item.snippet.startsWith('Matched path: ') ? (
+                        <>
+                          Matched path: {highlightPathMatch(item.snippet.slice('Matched path: '.length), query)}
+                        </>
+                      ) : (
+                        highlightMatch(item.snippet, query)
+                      )}
                     </p>
                   )}
                 </div>
@@ -267,7 +337,7 @@ export const SearchModal: React.FC = () => {
             <div className="py-12 text-center text-xs text-cme-text-muted space-y-2">
               <p>
                 {searchTitleOnly
-                  ? 'Type to search documents by title.'
+                  ? 'Type to search files by title or path (e.g. foo/bar).'
                   : 'Type to search across all workspace markdown files and bundles.'}
               </p>
               <div className="flex justify-center gap-3 text-[11px] text-cme-text-subtle">
@@ -281,7 +351,7 @@ export const SearchModal: React.FC = () => {
         {/* Footer info */}
         <div className="px-4 py-2 border-t border-cme-border-base bg-cme-bg-subtle text-[11px] text-cme-text-muted flex items-center justify-between">
           <span>{results.length} results</span>
-          <span className="font-mono">{searchTitleOnly ? 'CME Title Search' : 'CME Full-Text Index'}</span>
+          <span className="font-mono">{searchTitleOnly ? 'CME Title & Path Search' : 'CME Full-Text Index'}</span>
         </div>
       </div>
     </div>

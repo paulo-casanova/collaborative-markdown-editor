@@ -692,6 +692,100 @@ int main() {
         // Clean up test document
         http_curl("DELETE", base_url + "/api/v1/documents/" + search_test_doc_id, auth_header);
 
+        // Partial path search: e.g. "foo/bar" matching "foo/bar.md", "myfoo/mybar.md", "myfoobar/foobar.md"
+        {
+            // Unit-verify helper functions directly
+            assert(cme::document::DocumentService::build_path_ilike_pattern("foo/bar") == "%foo%/%bar%");
+            assert(cme::document::DocumentService::build_path_ilike_pattern("/foo/bar") == "%foo%/%bar%");
+            assert(cme::document::DocumentService::build_path_ilike_pattern("foo//bar") == "%foo%/%bar%");
+            assert(cme::document::DocumentService::build_path_ilike_pattern("foo/") == "%foo%/%");
+            assert(cme::document::DocumentService::build_path_ilike_pattern("100%_a/b_c") == "%100\\%\\_a%/%b\\_c%");
+
+            assert(cme::document::DocumentService::matches_path_query("foo/bar.md", "foo/bar"));
+            assert(cme::document::DocumentService::matches_path_query("myfoo/mybar.md", "foo/bar"));
+            assert(cme::document::DocumentService::matches_path_query("myfoobar/foobar.md", "foo/bar"));
+            assert(cme::document::DocumentService::matches_path_query("a/myfoo/sub/mybar.md", "foo/bar"));
+            assert(cme::document::DocumentService::matches_path_query("FOO/BAR.md", "foo/bar"));
+            assert(!cme::document::DocumentService::matches_path_query("foobar.md", "foo/bar"));
+            assert(!cme::document::DocumentService::matches_path_query("bar/foo.md", "foo/bar"));
+            assert(!cme::document::DocumentService::matches_path_query("foo_bar/baz.md", "foo/bar"));
+            assert(cme::document::DocumentService::matches_path_query("foo/bar.md", "foo/"));
+            assert(!cme::document::DocumentService::matches_path_query("foo.md", "foo/"));
+
+            std::vector<std::string> created_ids;
+            auto create_doc = [&](const std::string& p, const std::string& t) {
+                nlohmann::json body = {
+                    {"path", p},
+                    {"content", "Unrelated body text for path search test."},
+                    {"title", t}
+                };
+                auto r = http_curl("POST", base_url + "/api/v1/documents", auth_header, body.dump());
+                assert(r.status_code == 201);
+                auto j = nlohmann::json::parse(r.body);
+                created_ids.push_back(j["id"].get<std::string>());
+            };
+
+            create_doc("pfoo/pbar.md", "Exact Path Target");
+            create_doc("mypfoo/mypbar.md", "Partial Path Target 1");
+            create_doc("mypfoopbar/pfoopbar.md", "Partial Path Target 2");
+            create_doc("pfoo/sub/pbar_nested.md", "Nested Path Target");
+            create_doc("pfoopbar_flat.md", "Flat Non-Match");
+            create_doc("pbar/pfoo.md", "Reversed Non-Match");
+
+            auto collect_paths = [](const nlohmann::json& res_json) {
+                std::vector<std::string> paths;
+                for (const auto& item : res_json["results"]) {
+                    paths.push_back(item["path"].get<std::string>());
+                }
+                return paths;
+            };
+            auto contains_path = [](const std::vector<std::string>& paths, const std::string& p) {
+                return std::find(paths.begin(), paths.end(), p) != paths.end();
+            };
+
+            // 1. Title & Path search (title_only=true) with partial path query
+            auto p_title_resp = http_curl(
+                "GET",
+                base_url + "/api/v1/search?q=pfoo%2Fpbar&title_only=true",
+                auth_header
+            );
+            assert(p_title_resp.status_code == 200);
+            auto p_title_json = nlohmann::json::parse(p_title_resp.body);
+            auto title_paths = collect_paths(p_title_json);
+            assert(contains_path(title_paths, "pfoo/pbar.md"));
+            assert(contains_path(title_paths, "mypfoo/mypbar.md"));
+            assert(contains_path(title_paths, "mypfoopbar/pfoopbar.md"));
+            assert(contains_path(title_paths, "pfoo/sub/pbar_nested.md"));
+            assert(!contains_path(title_paths, "pfoopbar_flat.md"));
+            assert(!contains_path(title_paths, "pbar/pfoo.md"));
+            // Exact contiguous path substring match should rank ahead of partial matches
+            assert(!title_paths.empty() && title_paths[0] == "pfoo/pbar.md");
+            assert(p_title_json["results"][0]["match_type"] == "path");
+
+            // 2. Full-text search (title_only=false) with partial path query
+            auto p_full_resp = http_curl(
+                "GET",
+                base_url + "/api/v1/search?q=pfoo%2Fpbar",
+                auth_header
+            );
+            assert(p_full_resp.status_code == 200);
+            auto p_full_json = nlohmann::json::parse(p_full_resp.body);
+            auto full_paths = collect_paths(p_full_json);
+            assert(contains_path(full_paths, "pfoo/pbar.md"));
+            assert(contains_path(full_paths, "mypfoo/mypbar.md"));
+            assert(contains_path(full_paths, "mypfoopbar/pfoopbar.md"));
+            assert(contains_path(full_paths, "pfoo/sub/pbar_nested.md"));
+            assert(!contains_path(full_paths, "pfoopbar_flat.md"));
+            assert(!contains_path(full_paths, "pbar/pfoo.md"));
+            assert(!full_paths.empty() && full_paths[0] == "pfoo/pbar.md");
+
+            // Clean up partial path test documents
+            for (const auto& id : created_ids) {
+                http_curl("DELETE", base_url + "/api/v1/documents/" + id, auth_header);
+            }
+            std::cout << "  - Verified partial path search (foo/bar -> foo/bar.md, myfoo/mybar.md, myfoobar/foobar.md) in both modes.\n";
+        }
+
         // Verify skipping binary documents during text search
         {
             std::string bin_content = "%PDF-1.4 binary content with BinaryContentKeyword999 and \x00\x01\x02 bytes";

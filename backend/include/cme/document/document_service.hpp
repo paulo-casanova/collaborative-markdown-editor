@@ -478,7 +478,7 @@ public:
     );
 
     /**
-     * @brief Search querying title, path, and content snippets (or title only).
+     * @brief Search querying title, path, and content snippets (or title and path only).
      */
     Result<nlohmann::json> search_documents(
         const std::string& query,
@@ -490,6 +490,18 @@ public:
         bool* timed_out = nullptr,
         std::function<bool()> is_cancelled = nullptr
     );
+
+    /**
+     * @brief Builds a PostgreSQL ILIKE pattern (with '\' escape) for partial path matching.
+     *        E.g. "foo/bar" -> "%foo%/%bar%" so it matches "foo/bar.md", "myfoo/mybar.md",
+     *        and "myfoobar/foobar.md".
+     */
+    static std::string build_path_ilike_pattern(std::string_view query);
+
+    /**
+     * @brief Case-insensitive partial path-segment matcher corresponding to build_path_ilike_pattern.
+     */
+    static bool matches_path_query(std::string_view fs_path, std::string_view query);
 
     /**
      * @brief Lists soft-deleted items stored in POSIX trash.

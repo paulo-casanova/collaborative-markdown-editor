@@ -261,6 +261,32 @@ std::string escape_ilike_pattern(std::string_view query) {
     return escaped;
 }
 
+struct ParsedPathQuery {
+    std::vector<std::string> segments;
+    bool has_slash = false;
+    bool trailing_slash = false;
+};
+
+ParsedPathQuery parse_path_query(std::string_view query) {
+    ParsedPathQuery parsed;
+    parsed.has_slash = query.find('/') != std::string_view::npos;
+    parsed.trailing_slash = !query.empty() && query.back() == '/';
+
+    size_t start = 0;
+    while (start < query.size()) {
+        size_t slash = query.find('/', start);
+        size_t end = (slash == std::string_view::npos) ? query.size() : slash;
+        if (end > start) {
+            parsed.segments.emplace_back(query.substr(start, end - start));
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return parsed;
+}
+
 size_t levenshtein_distance(std::string_view s1, std::string_view s2) {
     const size_t m = s1.size();
     const size_t n = s2.size();
@@ -2908,6 +2934,76 @@ Result<nlohmann::json> DocumentService::get_recent_documents(
     }
 }
 
+std::string DocumentService::build_path_ilike_pattern(std::string_view query) {
+    auto parsed = parse_path_query(query);
+    if (parsed.segments.empty()) {
+        if (parsed.has_slash) {
+            return "%/%";
+        }
+        return "%" + escape_ilike_pattern(query) + "%";
+    }
+
+    std::string pattern = "%";
+    for (size_t i = 0; i < parsed.segments.size(); ++i) {
+        if (i > 0) {
+            pattern += "/%";
+        }
+        pattern += escape_ilike_pattern(parsed.segments[i]);
+        pattern += "%";
+    }
+    if (parsed.trailing_slash) {
+        pattern += "/%";
+    }
+    return pattern;
+}
+
+bool DocumentService::matches_path_query(std::string_view fs_path, std::string_view query) {
+    if (query.empty()) {
+        return false;
+    }
+    auto to_lower = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        return out;
+    };
+
+    std::string lpath = to_lower(fs_path);
+    std::string lquery = to_lower(query);
+    auto parsed = parse_path_query(lquery);
+
+    if (parsed.segments.empty()) {
+        if (parsed.has_slash) {
+            return lpath.find('/') != std::string::npos;
+        }
+        return false;
+    }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < parsed.segments.size(); ++i) {
+        if (i > 0) {
+            size_t slash_pos = lpath.find('/', pos);
+            if (slash_pos == std::string::npos) {
+                return false;
+            }
+            pos = slash_pos + 1;
+        }
+        size_t found = lpath.find(parsed.segments[i], pos);
+        if (found == std::string::npos) {
+            return false;
+        }
+        pos = found + parsed.segments[i].size();
+    }
+
+    if (parsed.trailing_slash && lpath.find('/', pos) == std::string::npos) {
+        return false;
+    }
+
+    return true;
+}
+
 Result<nlohmann::json> DocumentService::search_documents(
     const std::string& query,
     const std::string& path_prefix,
@@ -2947,6 +3043,7 @@ Result<nlohmann::json> DocumentService::search_documents(
     std::vector<CandidateDoc> candidates;
 
     std::string escaped_query = escape_ilike_pattern(query);
+    std::string path_ilike_pattern = build_path_ilike_pattern(query);
 
     {
         auto conn_res = db_pool_->acquire();
@@ -2976,10 +3073,20 @@ Result<nlohmann::json> DocumentService::search_documents(
                     "FROM documents d "
                     "WHERE ($1 = '' OR starts_with(d.fs_path, $1)) "
                     "  AND d.fs_path NOT LIKE '.trash/%' "
-                    "  AND d.title ILIKE '%' || $2 || '%' ESCAPE '\\' "
-                    "ORDER BY d.updated_at DESC;",
+                    "  AND ( "
+                    "      d.title ILIKE '%' || $2 || '%' ESCAPE '\\' "
+                    "      OR d.fs_path ILIKE $3 ESCAPE '\\' "
+                    "  ) "
+                    "ORDER BY "
+                    "  CASE "
+                    "    WHEN d.title ILIKE '%' || $2 || '%' ESCAPE '\\' THEN 0 "
+                    "    WHEN d.fs_path ILIKE '%' || $2 || '%' ESCAPE '\\' THEN 1 "
+                    "    ELSE 2 "
+                    "  END, "
+                    "  d.updated_at DESC;",
                     path_prefix,
-                    escaped_query
+                    escaped_query,
+                    path_ilike_pattern
                 );
             } else {
                 rows = tx.exec_params(
@@ -2995,14 +3102,22 @@ Result<nlohmann::json> DocumentService::search_documents(
                     "  AND d.fs_path NOT LIKE '.trash/%' "
                     "  AND ( "
                     "      d.title ILIKE '%' || $2 || '%' ESCAPE '\\' "
-                    "      OR d.fs_path ILIKE '%' || $2 || '%' ESCAPE '\\' "
-                    "      OR (s.tsv @@ plainto_tsquery('english', $3)) "
+                    "      OR d.fs_path ILIKE $3 ESCAPE '\\' "
+                    "      OR (s.tsv @@ plainto_tsquery('english', $4)) "
                     "      OR (s.content ILIKE '%' || $2 || '%' ESCAPE '\\') "
                     "      OR (s.document_id IS NULL) "
                     "  ) "
-                    "ORDER BY d.updated_at DESC;",
+                    "ORDER BY "
+                    "  CASE "
+                    "    WHEN d.title ILIKE '%' || $2 || '%' ESCAPE '\\' THEN 0 "
+                    "    WHEN d.fs_path ILIKE '%' || $2 || '%' ESCAPE '\\' THEN 1 "
+                    "    WHEN d.fs_path ILIKE $3 ESCAPE '\\' THEN 2 "
+                    "    ELSE 3 "
+                    "  END, "
+                    "  d.updated_at DESC;",
                     path_prefix,
                     escaped_query,
+                    path_ilike_pattern,
                     query
                 );
             }
@@ -3073,84 +3188,81 @@ Result<nlohmann::json> DocumentService::search_documents(
         if (ltitle.find(lq) != std::string::npos) {
             match_type = "title";
             snippet = "Matched title: " + doc.title;
+        } else if (matches_path_query(doc.fs_path, query)) {
+            match_type = "path";
+            snippet = "Matched path: " + doc.fs_path;
         } else if (!title_only) {
-            std::string lpath = to_lower(doc.fs_path);
-            if (lpath.find(lq) != std::string::npos) {
-                match_type = "path";
-                snippet = "Matched path: " + doc.fs_path;
-            } else {
-                std::string content = doc.content;
-                if (!doc.is_indexed || content.empty()) {
-                    if (is_binary_path(doc.fs_path)) {
-                        continue;
-                    }
-                    bool is_bundle = storage_->is_bundle(doc.fs_path).value_or(false);
-                    std::string read_path = is_bundle ? (doc.fs_path + "/index.md") : doc.fs_path;
-                    auto raw_res = storage_->read_file(read_path);
-                    if (raw_res.has_value()) {
-                        content = std::move(raw_res.value());
-                    }
-                }
-
-                // Skip files that contain null bytes or invalid UTF-8
-                if (content.find('\0') != std::string::npos || !is_valid_utf8(content)) {
+            std::string content = doc.content;
+            if (!doc.is_indexed || content.empty()) {
+                if (is_binary_path(doc.fs_path)) {
                     continue;
                 }
+                bool is_bundle = storage_->is_bundle(doc.fs_path).value_or(false);
+                std::string read_path = is_bundle ? (doc.fs_path + "/index.md") : doc.fs_path;
+                auto raw_res = storage_->read_file(read_path);
+                if (raw_res.has_value()) {
+                    content = std::move(raw_res.value());
+                }
+            }
 
-                std::string lcontent = to_lower(content);
-                auto pos = lcontent.find(lq);
+            // Skip files that contain null bytes or invalid UTF-8
+            if (content.find('\0') != std::string::npos || !is_valid_utf8(content)) {
+                continue;
+            }
 
-                // If exact substring not found, check if stemmed query words match (for FTS matches)
-                if (pos == std::string::npos && doc.is_indexed) {
-                    std::istringstream iss(query);
-                    std::string word;
-                    while (iss >> word) {
-                        if (word.size() >= 3) {
-                            pos = lcontent.find(to_lower(word));
-                            if (pos != std::string::npos) break;
-                        }
+            std::string lcontent = to_lower(content);
+            auto pos = lcontent.find(lq);
+
+            // If exact substring not found, check if stemmed query words match (for FTS matches)
+            if (pos == std::string::npos && doc.is_indexed) {
+                std::istringstream iss(query);
+                std::string word;
+                while (iss >> word) {
+                    if (word.size() >= 3) {
+                        pos = lcontent.find(to_lower(word));
+                        if (pos != std::string::npos) break;
                     }
-                    if (pos == std::string::npos && !content.empty()) {
-                        pos = 0;
+                }
+                if (pos == std::string::npos && !content.empty()) {
+                    pos = 0;
+                }
+            }
+
+            if (pos != std::string::npos) {
+                match_type = "content";
+                size_t start = pos > 35 ? pos - 35 : 0;
+                while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                    start--;
+                }
+                while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
+                    start++;
+                }
+
+                size_t end = std::min(content.size(), pos + lq.size() + 35);
+                while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
+                    end++;
+                }
+
+                size_t back = end;
+                while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
+                    back--;
+                }
+                if (back > start) {
+                    unsigned char lead = static_cast<unsigned char>(content[back - 1]);
+                    size_t needed = 0;
+                    if ((lead & 0xE0) == 0xC0) needed = 1;
+                    else if ((lead & 0xF0) == 0xE0) needed = 2;
+                    else if ((lead & 0xF8) == 0xF0) needed = 3;
+                    if (needed > 0 && (end - back) < needed) {
+                        end = back - 1;
                     }
                 }
 
-                if (pos != std::string::npos) {
-                    match_type = "content";
-                    size_t start = pos > 35 ? pos - 35 : 0;
-                    while (start > 0 && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                        start--;
-                    }
-                    while (start < pos && (static_cast<unsigned char>(content[start]) & 0xC0) == 0x80) {
-                        start++;
-                    }
-
-                    size_t end = std::min(content.size(), pos + lq.size() + 35);
-                    while (end < content.size() && (static_cast<unsigned char>(content[end]) & 0xC0) == 0x80) {
-                        end++;
-                    }
-
-                    size_t back = end;
-                    while (back > start && back > (end > 4 ? end - 4 : start) && (static_cast<unsigned char>(content[back - 1]) & 0xC0) == 0x80) {
-                        back--;
-                    }
-                    if (back > start) {
-                        unsigned char lead = static_cast<unsigned char>(content[back - 1]);
-                        size_t needed = 0;
-                        if ((lead & 0xE0) == 0xC0) needed = 1;
-                        else if ((lead & 0xF0) == 0xE0) needed = 2;
-                        else if ((lead & 0xF8) == 0xF0) needed = 3;
-                        if (needed > 0 && (end - back) < needed) {
-                            end = back - 1;
-                        }
-                    }
-
-                    std::string sub = content.substr(start, end - start);
-                    for (auto& ch : sub) {
-                        if (ch == '\n' || ch == '\r') ch = ' ';
-                    }
-                    snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
+                std::string sub = content.substr(start, end - start);
+                for (auto& ch : sub) {
+                    if (ch == '\n' || ch == '\r') ch = ' ';
                 }
+                snippet = (start > 0 ? "..." : "") + sub + (end < content.size() ? "..." : "");
             }
         }
 

@@ -204,7 +204,7 @@ export const Header: React.FC = () => {
         <button
           onClick={() => setSearchModalOpen(true, false)}
           className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-cme-border-base bg-cme-bg-subtle hover:bg-cme-bg-hover text-cme-text-muted hover:text-cme-text-base text-xs transition-colors"
-          title="Search documents (Ctrl+K: All, Ctrl+Shift+K: Title only)"
+          title="Search documents (Ctrl+K: All, Ctrl+Shift+K: Title & Path)"
           data-testid="header-search-btn"
         >
           <Search className="w-3.5 h-3.5" />
