@@ -859,9 +859,12 @@ export const CollaborativeEditor: React.FC<CollaborativeEditorProps> = ({
     }
 
     return () => {
-      view.destroy();
+      adapter.destroy();
       setEditor(null);
       adapterRef.current = null;
+      if (onEditorReady) {
+        onEditorReady(null);
+      }
     };
   }, [provider, editable, isDark, canComment]);
 

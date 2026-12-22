@@ -191,6 +191,23 @@ Deployment guide.
       expect(html).toContain('data-testid="table-of-contents"');
       expect(html).toContain('No headings in this document.');
     });
+
+    it('renders a single "Table of Contents" title and optional close button when onClose is provided', () => {
+      const html = renderToStaticMarkup(
+        <DocumentOutline markdown={markdown} onClose={() => {}} />
+      );
+      const titleMatches = html.match(/Table of Contents/g) || [];
+      // Once in aria-label="Table of Contents", once in title="Close Table of Contents", and once as visible heading text
+      expect(html.match(/>Table of Contents</g)).toHaveLength(1);
+      expect(titleMatches.length).toBeGreaterThanOrEqual(1);
+      expect(html).toContain('data-testid="toc-close-btn"');
+
+      const emptyHtml = renderToStaticMarkup(
+        <DocumentOutline markdown="No headings" onClose={() => {}} />
+      );
+      expect(emptyHtml.match(/>Table of Contents</g)).toHaveLength(1);
+      expect(emptyHtml).toContain('data-testid="toc-close-btn"');
+    });
   });
 
   describe('extractHeadingsFromMarkdown with display math blocks', () => {

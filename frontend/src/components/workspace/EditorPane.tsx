@@ -95,6 +95,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   useEffect(() => {
     setLiveContent(undefined);
     setCursorLine(1);
+    setEditorInstance(null);
   }, [documentId]);
 
   useEffect(() => {
@@ -147,7 +148,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   );
 
   const handleEditorReady = useCallback((ed: any) => {
-    setEditorInstance((prev: any) => prev || ed);
+    setEditorInstance(ed || null);
     const view = ed?.getView?.() || ed?.view;
     if (view?.state?.doc) {
       const currentText = view.state.doc.toString();
@@ -158,8 +159,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   }, []);
 
   const scrollToHeading = useCallback(
-    (headingTarget: string): boolean => {
-      if (!headingTarget) return false;
+    (headingTarget: string, lineNumber?: number, focusEditor: boolean = false): boolean => {
+      if (!headingTarget && !lineNumber) return false;
       let decoded = headingTarget;
       try {
         decoded = decodeURIComponent(headingTarget);
@@ -167,22 +168,49 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         // ignore
       }
       const clean = decoded.replace(/^#+/, '').trim();
-      if (!clean) return false;
 
       if (editorInstance && !editorInstance.isDestroyed) {
         const view = editorInstance.getView?.() || (editorInstance as any).view;
         if (view?.state?.doc && view.state.doc.length > 0) {
-          const pos = findHeadingPosition(view.state.doc, clean);
+          let pos: { from: number; to: number } | null = null;
+
+          // Prefer exact line number from the live outline when it still points to a heading
+          if (
+            typeof lineNumber === 'number' &&
+            lineNumber >= 1 &&
+            lineNumber <= view.state.doc.lines
+          ) {
+            const candidateLine = view.state.doc.line(lineNumber);
+            if (/^\s{0,3}#{1,6}\s+/.test(candidateLine.text)) {
+              pos = { from: candidateLine.from, to: candidateLine.to };
+            }
+          }
+
+          if (!pos && clean) {
+            pos = findHeadingPosition(view.state.doc, clean);
+          }
+
           if (pos) {
+            const targetPos = pos.from;
             view.dispatch({
-              selection: { anchor: pos.from },
-              effects: EditorView.scrollIntoView(pos.from, { y: 'start', yMargin: 40 }),
+              selection: { anchor: targetPos },
+              effects: EditorView.scrollIntoView(targetPos, { y: 'start', yMargin: 40 }),
             });
+            if (focusEditor) {
+              view.focus();
+            }
             requestAnimationFrame(() => {
               if (!editorInstance.isDestroyed && view?.dom?.isConnected) {
                 view.dispatch({
-                  effects: EditorView.scrollIntoView(pos.from, { y: 'start', yMargin: 40 }),
+                  effects: EditorView.scrollIntoView(targetPos, { y: 'start', yMargin: 40 }),
                 });
+                setTimeout(() => {
+                  if (!editorInstance.isDestroyed && view?.dom?.isConnected) {
+                    view.dispatch({
+                      effects: EditorView.scrollIntoView(targetPos, { y: 'start', yMargin: 40 }),
+                    });
+                  }
+                }, 80);
               }
             });
             return true;
@@ -190,10 +218,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         }
       }
 
-      const domEl = findHeadingElement(clean);
-      if (domEl) {
-        domEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return true;
+      if (clean) {
+        const domEl = findHeadingElement(clean);
+        if (domEl) {
+          domEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return true;
+        }
       }
       return false;
     },
@@ -1298,26 +1328,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               title="Drag to resize outline"
               data-testid="outline-resizer"
             />
-            <div className="flex items-center justify-between px-3 py-2.5 border-b border-cme-border-base text-xs font-semibold text-cme-text-base bg-cme-bg-subtle/50 flex-shrink-0">
-              <span className="flex items-center gap-1.5">
-                <AlignLeft className="w-3.5 h-3.5 text-cme-primary" />
-                Table of Contents
-              </span>
-              <button
-                onClick={() => setDocumentSidebarState(documentId, { toc: false })}
-                className="p-1 rounded-md hover:bg-cme-bg-hover text-cme-text-muted hover:text-cme-text-base transition-colors"
-                title="Close Table of Contents"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-1">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <DocumentOutline
+                className="h-full flex flex-col"
                 markdown={liveContent !== undefined ? liveContent : document.content}
                 cursorLine={cursorLine}
-                onSelectHeading={(id) => {
-                  scrollToHeading(id);
+                onSelectHeading={(id, item) => {
+                  scrollToHeading(id, item?.lineNumber, true);
                 }}
+                onClose={() => setDocumentSidebarState(documentId, { toc: false })}
               />
             </div>
           </aside>

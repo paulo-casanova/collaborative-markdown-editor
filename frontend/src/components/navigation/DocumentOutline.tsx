@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  X,
 } from 'lucide-react';
 import {
   matchesHeadingTarget,
@@ -443,9 +444,10 @@ export interface DocumentOutlineProps {
   headings?: OutlineItem[];
   markdown?: string;
   className?: string;
-  onSelectHeading?: (id: string) => void;
+  onSelectHeading?: (id: string, item?: OutlineItem) => void;
   activeHeadingId?: string;
   cursorLine?: number;
+  onClose?: () => void;
 }
 
 export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
@@ -455,6 +457,7 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
   onSelectHeading,
   activeHeadingId,
   cursorLine,
+  onClose,
 }) => {
   const { numberHeaders } = useUIStore();
   const [activeId, setActiveId] = useState<string>('');
@@ -603,8 +606,9 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
     }
   }, [activeId, tree, collapsedIds]);
 
-  const handleHeadingClick = (e: React.MouseEvent, id: string) => {
+  const handleHeadingClick = (e: React.MouseEvent, item: OutlineItem) => {
     e.preventDefault();
+    const { id } = item;
     setActiveId(id);
     try {
       window.history.pushState(null, '', '#' + encodeURIComponent(id));
@@ -617,7 +621,7 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
     }, 800);
 
     if (onSelectHeading) {
-      onSelectHeading(id);
+      onSelectHeading(id, item);
     } else {
       const targetEl = findHeadingElement(id);
       if (targetEl) {
@@ -692,7 +696,7 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
 
           <a
             href={`#${node.id}`}
-            onClick={(e) => handleHeadingClick(e, node.id)}
+            onClick={(e) => handleHeadingClick(e, node)}
             className={`flex items-center gap-1.5 flex-1 min-w-0 py-0.5 pr-1 cursor-pointer truncate ${fontClass} ${
               isActive
                 ? 'text-cme-primary font-semibold'
@@ -729,9 +733,22 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
         className={`p-4 text-xs text-cme-text-muted ${className}`}
         data-testid="table-of-contents"
       >
-        <div className="flex items-center gap-1.5 font-semibold text-cme-text-base mb-2">
-          <AlignLeft className="w-3.5 h-3.5 text-cme-primary" />
-          <span>Table of Contents</span>
+        <div className="flex items-center justify-between pb-2 mb-2 border-b border-cme-border-base flex-shrink-0">
+          <div className="flex items-center gap-1.5 font-semibold text-cme-text-base">
+            <AlignLeft className="w-3.5 h-3.5 text-cme-primary" />
+            <span>Table of Contents</span>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded-md hover:bg-cme-bg-hover text-cme-text-muted hover:text-cme-text-base transition-colors"
+              title="Close Table of Contents"
+              data-testid="toc-close-btn"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
         <p className="italic text-[11px]">No headings in this document.</p>
       </div>
@@ -744,7 +761,7 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
       aria-label="Table of Contents"
       data-testid="table-of-contents"
     >
-      <div className="flex items-center justify-between pb-2 border-b border-cme-border-base">
+      <div className="flex items-center justify-between pb-2 border-b border-cme-border-base flex-shrink-0">
         <div className="flex items-center gap-1.5 font-semibold text-xs text-cme-text-base">
           <AlignLeft className="w-3.5 h-3.5 text-cme-primary" />
           <span>Table of Contents</span>
@@ -769,10 +786,21 @@ export const DocumentOutline: React.FC<DocumentOutlineProps> = ({
           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cme-bg-subtle text-cme-text-muted">
             {headings.length}
           </span>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded-md hover:bg-cme-bg-hover text-cme-text-muted hover:text-cme-text-base transition-colors"
+              title="Close Table of Contents"
+              data-testid="toc-close-btn"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="space-y-0.5 max-h-[calc(100vh-14rem)] overflow-y-auto no-scrollbar">
+      <div className={`space-y-0.5 overflow-y-auto no-scrollbar ${onClose ? 'flex-1 min-h-0' : 'max-h-[calc(100vh-14rem)]'}`}>
         {tree.map((node) => renderTreeNode(node, 0))}
       </div>
     </nav>
