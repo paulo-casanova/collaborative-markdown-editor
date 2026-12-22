@@ -30,8 +30,8 @@ export const App: React.FC = () => {
           <Route path="/" element={<AppShell />}>
             <Route index element={<TaskDashboardPage />} />
             <Route path="documents/*" element={<EditorPage />} />
-            <Route path="doc/:id" element={<EditorPage />} />
-            <Route path="d/:id" element={<EditorPage />} />
+            <Route path="doc/:id/*" element={<EditorPage />} />
+            <Route path="d/:id/*" element={<EditorPage />} />
             <Route path="docs/by-path" element={<ReaderPage />} />
             <Route path="docs/:id" element={<ReaderPage />} />
             <Route path="docs/*" element={<ReaderPage />} />

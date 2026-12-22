@@ -17,10 +17,15 @@ import { useNavigationStore } from '../../stores/navigationStore';
 import { RELOAD_KEY } from '../../api/client';
 import { fetchCurrentUser, getStoredAuthnProvider } from '../../api/auth';
 import { fetchHealthStatus } from '../../api/health';
+import {
+  buildDocumentUrl,
+  formatBrowserTabTitle,
+  getErrorBoundaryKey,
+} from '../../utils/documentUrl';
 
 export const AppShell: React.FC = () => {
   const { initThemeListener } = useThemeStore();
-  const { setViewMode, isSessionExpired, setLoginModalOpen } = useUIStore();
+  const { setViewMode, isSessionExpired, setLoginModalOpen, breadcrumbs } = useUIStore();
   const hasDirtyTabs = useWorkspaceStore((state) => state.tabs.some((t) => t.isDirty));
   const navigate = useNavigate();
   const location = useLocation();
@@ -61,6 +66,15 @@ export const AppShell: React.FC = () => {
     const cleanup = initThemeListener();
     return cleanup;
   }, [initThemeListener]);
+
+  // Keep browser tab title synchronized with the active document or page name
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const currentCrumb =
+      breadcrumbs.find((b) => b.isCurrent) ||
+      breadcrumbs[breadcrumbs.length - 1];
+    document.title = formatBrowserTabTitle(currentCrumb?.label);
+  }, [breadcrumbs]);
 
   // Load user tab limit preference
   useEffect(() => {
@@ -107,12 +121,14 @@ export const AppShell: React.FC = () => {
         closeTab(activeTabId);
 
         const nextActive = useWorkspaceStore.getState().activeTabId;
+        const nextTab = useWorkspaceStore
+          .getState()
+          .tabs.find((t) => t.id === nextActive);
         const isRead =
           useUIStore.getState().viewMode === 'read' ||
           window.location.pathname.startsWith('/docs/');
-        const baseDocRoute = isRead ? '/docs' : '/documents';
         if (nextActive) {
-          navigate(`${baseDocRoute}/${nextActive}`);
+          navigate(buildDocumentUrl(isRead ? 'docs' : 'documents', nextActive, nextTab?.title));
         } else {
           navigate('/');
         }
@@ -300,14 +316,8 @@ export const AppShell: React.FC = () => {
           }`}
         >
           <ErrorBoundary
-            key={
-              location.pathname.startsWith('/documents') ||
-              location.pathname.startsWith('/doc/') ||
-              location.pathname.startsWith('/d/')
-                ? 'editor-workspace'
-                : location.pathname
-            }
-            resetKey={location.pathname}
+            key={getErrorBoundaryKey(location.pathname)}
+            resetKey={getErrorBoundaryKey(location.pathname)}
           >
             <Outlet />
           </ErrorBoundary>

@@ -88,7 +88,7 @@ test.describe('Multi-Document TabBar & Split-View Workspace (Step 5.2)', () => {
       }
     });
     await tabA.click();
-    await expect(page).toHaveURL(`/documents/${docAId}`);
+    await expect(page).toHaveURL(new RegExp(`/documents/${docAId}(?:/[^/?#]+)?$`));
     await expect(page.locator(`[data-testid="primary-editor-pane"] h1`).first()).toHaveText(docATitle);
     expect(wsConnectionsOnSwitch).toBe(0);
   });
@@ -209,6 +209,6 @@ test.describe('Multi-Document TabBar & Split-View Workspace (Step 5.2)', () => {
     // 3. Verify Tab B is removed and page navigates back to Tab A
     await expect(page.locator(`[data-testid="workspace-tab-${docBId}"]`)).not.toBeVisible();
     await expect(page.locator(`[data-testid="workspace-tab-${docAId}"]`)).toBeVisible();
-    await expect(page).toHaveURL(`/documents/${docAId}`);
+    await expect(page).toHaveURL(new RegExp(`/documents/${docAId}(?:/[^/?#]+)?$`));
   });
 });

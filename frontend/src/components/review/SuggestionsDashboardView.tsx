@@ -19,6 +19,7 @@ import {
 } from '../../api/reviews';
 import { useUIStore } from '../../stores/uiStore';
 import { LlmBadge } from '../common/LlmBadge';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 function formatRelativeTime(dateStr?: string): string {
   if (!dateStr) return '';
@@ -39,7 +40,7 @@ function formatRelativeTime(dateStr?: string): string {
 export const SuggestionsDashboardView: React.FC = () => {
   const queryClient = useQueryClient();
   const { viewMode } = useUIStore();
-  const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
 
   const [statusFilter, setStatusFilter] = useState<'active' | 'pending' | 'accepted' | 'rejected' | 'acknowledged' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState('');
@@ -238,7 +239,7 @@ export const SuggestionsDashboardView: React.FC = () => {
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
                     <Link
-                      to={`${baseDocRoute}/${suggestion.document_id}`}
+                      to={buildDocumentUrl(docMode, suggestion.document_id, getDocumentDisplayTitle(suggestion.document_title, suggestion.document_path))}
                       className="text-xs font-semibold text-cme-text-base hover:text-cme-primary transition-colors truncate"
                       title={suggestion.document_path || suggestion.document_title}
                     >
@@ -298,7 +299,7 @@ export const SuggestionsDashboardView: React.FC = () => {
                     )}
 
                     <Link
-                      to={`${baseDocRoute}/${suggestion.document_id}`}
+                      to={buildDocumentUrl(docMode, suggestion.document_id, getDocumentDisplayTitle(suggestion.document_title, suggestion.document_path))}
                       className="p-1 rounded-md text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-hover transition-colors"
                       title="Open document"
                     >

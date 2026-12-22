@@ -48,6 +48,11 @@ import { fetchCurrentUser } from '../../api/auth';
 import { WorkspaceNode } from '../../types/document';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useUIStore } from '../../stores/uiStore';
+import {
+  buildDocumentUrl,
+  getDocumentDisplayTitle,
+  isPathnameForDocument,
+} from '../../utils/documentUrl';
 import { updateKnownWorkspaceNodes } from '../../utils/linkValidator';
 import { AccessControlModal } from '../workspace/AccessControlModal';
 
@@ -438,7 +443,8 @@ export const FileTree: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['recents'] });
       setModalMode(null);
       setInputValue('');
-      navigate(`${baseDocRoute}/${newDoc.id}`);
+      const mode: 'docs' | 'documents' = isReadMode ? 'docs' : 'documents';
+      navigate(buildDocumentUrl(mode, newDoc.id, getDocumentDisplayTitle(newDoc.title, newDoc.path)));
     },
     onError: (err: any) => {
       alert(`Failed to create document: ${err.message || 'Unknown error'}`);
@@ -543,18 +549,15 @@ export const FileTree: React.FC = () => {
 
       // If the current route is viewing the deleted document, navigate away
       const isViewingDeleted =
-        location.pathname === `/documents/${deletedId}` ||
-        location.pathname === `/docs/${deletedId}` ||
-        matchingTabs.some(
-          (t) =>
-            location.pathname === `/documents/${t.id}` ||
-            location.pathname === `/docs/${t.id}`
-        );
+        isPathnameForDocument(location.pathname, deletedId) ||
+        matchingTabs.some((t) => isPathnameForDocument(location.pathname, t.id));
 
       if (isViewingDeleted) {
         const nextActive = useWorkspaceStore.getState().activeTabId;
+        const nextTab = useWorkspaceStore.getState().tabs.find((t) => t.id === nextActive);
         if (nextActive) {
-          navigate(`${baseDocRoute}/${nextActive}`);
+          const mode: 'docs' | 'documents' = isReadMode ? 'docs' : 'documents';
+          navigate(buildDocumentUrl(mode, nextActive, getDocumentDisplayTitle(nextTab?.title, nextTab?.path)));
         } else {
           navigate('/');
         }
@@ -640,16 +643,16 @@ export const FileTree: React.FC = () => {
         closeTab(t.id);
       }
 
-      const isViewingDeleted = matchingTabs.some(
-        (t) =>
-          location.pathname === `/documents/${t.id}` ||
-          location.pathname === `/docs/${t.id}`
+      const isViewingDeleted = matchingTabs.some((t) =>
+        isPathnameForDocument(location.pathname, t.id)
       );
 
       if (isViewingDeleted) {
         const nextActive = useWorkspaceStore.getState().activeTabId;
+        const nextTab = useWorkspaceStore.getState().tabs.find((t) => t.id === nextActive);
         if (nextActive) {
-          navigate(`${baseDocRoute}/${nextActive}`);
+          const mode: 'docs' | 'documents' = isReadMode ? 'docs' : 'documents';
+          navigate(buildDocumentUrl(mode, nextActive, getDocumentDisplayTitle(nextTab?.title, nextTab?.path)));
         } else {
           navigate('/');
         }
@@ -927,14 +930,13 @@ export const FileTree: React.FC = () => {
         );
       }
 
+      const displayName = node.name.replace(/\.(md|bundle)$/, '') || node.name;
       const docLink = node.id
-        ? `${baseDocRoute}/${node.id}`
+        ? buildDocumentUrl(isReadMode ? 'docs' : 'documents', node.id, displayName)
         : `${baseDocRoute}/by-path?path=${encodeURIComponent(node.path)}`;
       const isActive =
         (node.id && location.pathname.includes(node.id)) ||
         location.search.includes(encodeURIComponent(node.path));
-
-      const displayName = node.name.replace(/\.(md|bundle)$/, '') || node.name;
 
       return (
         <div
@@ -1299,8 +1301,11 @@ export const FileTree: React.FC = () => {
                   data-testid="filetree-copy-permalink-btn"
                   onClick={() => {
                     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                    const baseRoute = isReadMode ? '/docs' : '/documents';
-                    navigator.clipboard?.writeText(`${origin}${baseRoute}/${contextMenu.node.id}`);
+                    const mode: 'docs' | 'documents' = isReadMode ? 'docs' : 'documents';
+                    const nodeTitle = getDocumentDisplayTitle(undefined, contextMenu.node.name || contextMenu.node.path);
+                    navigator.clipboard?.writeText(
+                      `${origin}${buildDocumentUrl(mode, contextMenu.node.id!, nodeTitle)}`
+                    );
                     setContextMenu(null);
                   }}
                   className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-cme-bg-hover text-cme-text-base text-left"

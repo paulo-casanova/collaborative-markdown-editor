@@ -19,6 +19,7 @@ import {
 } from '../../api/reviews';
 import { useUIStore } from '../../stores/uiStore';
 import { LlmBadge } from '../common/LlmBadge';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 function formatRelativeTime(dateStr?: string): string {
   if (!dateStr) return '';
@@ -39,7 +40,7 @@ function formatRelativeTime(dateStr?: string): string {
 export const CommentsDashboardView: React.FC = () => {
   const queryClient = useQueryClient();
   const { viewMode } = useUIStore();
-  const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
 
   const [statusFilter, setStatusFilter] = useState<'active' | 'open' | 'resolved' | 'acknowledged' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState('');
@@ -241,7 +242,7 @@ export const CommentsDashboardView: React.FC = () => {
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-4 h-4 text-cme-primary shrink-0" />
                     <Link
-                      to={`${baseDocRoute}/${thread.document_id}`}
+                      to={buildDocumentUrl(docMode, thread.document_id, getDocumentDisplayTitle(thread.document_title, thread.document_path))}
                       className="text-xs font-semibold text-cme-text-base hover:text-cme-primary transition-colors truncate"
                       title={thread.document_path || thread.document_title}
                     >
@@ -296,7 +297,7 @@ export const CommentsDashboardView: React.FC = () => {
                     )}
 
                     <Link
-                      to={`${baseDocRoute}/${thread.document_id}`}
+                      to={buildDocumentUrl(docMode, thread.document_id, getDocumentDisplayTitle(thread.document_title, thread.document_path))}
                       className="p-1 rounded-md text-cme-text-muted hover:text-cme-text-base hover:bg-cme-bg-hover transition-colors"
                       title="Open document"
                     >

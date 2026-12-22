@@ -4,6 +4,7 @@ import { Link2, X, AlertCircle, ArrowRight, Loader2 } from 'lucide-react';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { fetchDocument, fetchDocumentByPath, fetchDirectoryDashboard } from '../../api/documents';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 export interface ParsedPermalink {
   documentId?: string;
@@ -213,7 +214,14 @@ export const GoToPermalinkModal: React.FC = () => {
       }
 
       handleClose();
-      navigate(`/${effectiveMode}/${targetId}${hashPart}`);
+      navigate(
+        buildDocumentUrl(
+          effectiveMode,
+          targetId,
+          isDirectory ? undefined : getDocumentDisplayTitle(targetTitle === 'Document' ? '' : targetTitle, targetPath),
+          hashPart
+        )
+      );
     } catch (err: any) {
       setError(err?.message || 'Document or directory not found or invalid permalink.');
     } finally {

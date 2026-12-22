@@ -32,6 +32,7 @@ import { EditTaskModal } from '../components/review/EditTaskModal';
 import { MentionsView } from '../components/mentions/MentionsView';
 import { CommentsDashboardView } from '../components/review/CommentsDashboardView';
 import { SuggestionsDashboardView } from '../components/review/SuggestionsDashboardView';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../utils/documentUrl';
 
 export interface TaskDashboardPageProps {
   initialTab?: 'tasks' | 'mentions' | 'comments' | 'suggestions';
@@ -42,7 +43,7 @@ export const TaskDashboardPage: React.FC<TaskDashboardPageProps> = ({ initialTab
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { viewMode, setBreadcrumbs } = useUIStore();
-  const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
 
   const defaultTab =
     initialTab ||
@@ -575,7 +576,7 @@ export const TaskDashboardPage: React.FC<TaskDashboardPageProps> = ({ initialTab
                 </div>
 
                 <Link
-                  to={`${baseDocRoute}/${group.documentId}`}
+                  to={buildDocumentUrl(docMode, group.documentId, getDocumentDisplayTitle(group.documentTitle, group.documentPath))}
                   className="flex items-center gap-1 text-xs text-cme-primary hover:underline font-medium"
                   data-testid="open-document-link"
                 >

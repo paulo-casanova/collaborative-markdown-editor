@@ -12,6 +12,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useUIStore } from '../stores/uiStore';
 import { fetchTrash, restoreTrash, purgeTrash } from '../api/documents';
 import { TrashNode } from '../types/document';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../utils/documentUrl';
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -49,8 +50,14 @@ export const TrashPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['recent-documents'] });
       queryClient.invalidateQueries({ queryKey: ['recents'] });
       if (confirm(`Document "${restoredDoc.title || restoredDoc.path}" restored successfully! Open now?`)) {
-        const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
-        navigate(`${baseDocRoute}/${restoredDoc.id}`);
+        const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
+        navigate(
+          buildDocumentUrl(
+            docMode,
+            restoredDoc.id,
+            getDocumentDisplayTitle(restoredDoc.title, restoredDoc.path)
+          )
+        );
       }
     },
     onError: (err: any) => {

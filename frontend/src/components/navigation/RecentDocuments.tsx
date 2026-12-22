@@ -7,6 +7,7 @@ import { fetchCurrentUser } from '../../api/auth';
 import { DocumentRecord } from '../../types/document';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 function timeAgo(dateStr: string): string {
   try {
@@ -32,7 +33,7 @@ export const RecentDocuments: React.FC = () => {
   const { openTab } = useWorkspaceStore();
 
   const isReadMode = viewMode === 'read' || location.pathname.startsWith('/docs/');
-  const baseDocRoute = isReadMode ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = isReadMode ? 'docs' : 'documents';
 
   const { data: user } = useQuery({
     queryKey: ['auth-me'],
@@ -82,7 +83,7 @@ export const RecentDocuments: React.FC = () => {
               return (
                 <Link
                   key={doc.id}
-                  to={`${baseDocRoute}/${doc.id}`}
+                  to={buildDocumentUrl(docMode, doc.id, getDocumentDisplayTitle(doc.title, doc.path))}
                   onClick={() => {
                     openTab({
                       id: doc.id,

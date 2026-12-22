@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom';
+import { useParams, Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
@@ -48,6 +48,13 @@ import {
 import { applyUnifiedDiff, computeReplacementChange } from '../utils/diffPatcher';
 import { NewCommentModal } from '../components/review/NewCommentModal';
 import { NewSuggestionModal } from '../components/review/NewSuggestionModal';
+import {
+  buildDocumentUrl,
+  extractReaderRouteTarget,
+  getDocumentDisplayTitle,
+  isPathnameForDocument,
+  isUuid,
+} from '../utils/documentUrl';
 import { DocumentHistoryModal } from '../components/history/DocumentHistoryModal';
 import {
   fetchDocument,
@@ -300,10 +307,11 @@ export const ReaderPage: React.FC = () => {
   const params = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const wildcard = params['*'];
   const idParam = params.id;
   const pathParam = searchParams.get('path');
-  const rawTarget = pathParam || wildcard || (idParam !== 'by-path' ? idParam : '') || '';
+  const rawTarget = extractReaderRouteTarget(pathParam, idParam, wildcard);
 
   const { setBreadcrumbs, setViewMode, dialogSidecarOpen, toggleDialogSidecar, triggerRevealInFileTree } = useUIStore();
   const { closeAllTabs, outlineWidth, setOutlineWidth } = useWorkspaceStore();
@@ -1306,11 +1314,14 @@ export const ReaderPage: React.FC = () => {
     if (document?.id) {
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      navigator.clipboard?.writeText(`${origin}/docs/${document.id}${hash}`);
+      const displayTitle = getDocumentDisplayTitle(document.title, document.path);
+      navigator.clipboard?.writeText(
+        `${origin}${buildDocumentUrl('docs', document.id, displayTitle, hash)}`
+      );
       setCopiedPermalink(true);
       setTimeout(() => setCopiedPermalink(false), 2000);
     }
-  }, [document?.id]);
+  }, [document?.id, document?.title, document?.path]);
 
   const handleEditComment = async (commentId: string) => {
     const text = editingCommentText.trim();
@@ -1568,6 +1579,25 @@ export const ReaderPage: React.FC = () => {
       setBreadcrumbs(breadcrumbs);
     }
   }, [document, setBreadcrumbs]);
+
+  // Canonicalize UUID-based reader URLs to include a readable title slug (e.g. /docs/<uuid>/<title-slug>)
+  useEffect(() => {
+    if (!document?.id || !isUuid(document.id)) return;
+    if (!isPathnameForDocument(location.pathname, document.id)) return;
+    const displayTitle = getDocumentDisplayTitle(document.title, document.path);
+    const canonicalPathname = buildDocumentUrl('docs', document.id, displayTitle);
+    if (location.pathname !== canonicalPathname) {
+      navigate(`${canonicalPathname}${location.search}${location.hash}`, { replace: true });
+    }
+  }, [
+    document?.id,
+    document?.title,
+    document?.path,
+    location.pathname,
+    location.search,
+    location.hash,
+    navigate,
+  ]);
 
   const scrollTarget = useCallback((target: string) => {
     if (!target) return;
@@ -2350,7 +2380,7 @@ export const ReaderPage: React.FC = () => {
 
             {/* Switch to Edit Mode */}
             <Link
-              to={`/documents/${document.id}`}
+              to={buildDocumentUrl('documents', document.id, getDocumentDisplayTitle(document.title, document.path))}
               onClick={() => {
                 setSelectedRevNumber(null);
                 setViewMode('edit');
@@ -2465,7 +2495,7 @@ export const ReaderPage: React.FC = () => {
                   Return to Latest
                 </button>
                 <Link
-                  to={`/documents/${document.id}`}
+                  to={buildDocumentUrl('documents', document.id, getDocumentDisplayTitle(document.title, document.path))}
                   onClick={() => {
                     setSelectedRevNumber(null);
                     setViewMode('edit');

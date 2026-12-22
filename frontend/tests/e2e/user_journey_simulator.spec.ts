@@ -144,7 +144,7 @@ test.describe('End-to-End User Journey Simulator', () => {
     // 7. Verify Document Close & Zero-Duplication Reopen
     // Extract document ID from current URL
     const url = page.url();
-    const docId = url.split('/documents/')[1].split('?')[0];
+    const docId = url.split('/documents/')[1].split(/[/?#]/)[0];
     const diskFilePath = path.join(CONTENT_DIR, fileName);
 
     // Wait for debounced persistence worker flush to write to disk
@@ -210,7 +210,7 @@ test.describe('End-to-End User Journey Simulator', () => {
     await page.locator('[data-testid="filetree-modal-submit"]').click();
 
     await page.waitForURL(/\/documents\/.+/);
-    const docId = page.url().split('/documents/')[1].split('?')[0];
+    const docId = page.url().split('/documents/')[1].split(/[/?#]/)[0];
 
     const primaryPane = page.locator('[data-testid="primary-editor-pane"]');
     const tab = page.locator(`[data-testid="workspace-tab-${docId}"]`);
@@ -349,14 +349,14 @@ test.describe('End-to-End User Journey Simulator', () => {
     await page.locator('[data-testid="filetree-modal-input"]').fill(docAName);
     await page.locator('[data-testid="filetree-modal-submit"]').click();
     await page.waitForURL(/\/documents\/.+/);
-    const docAId = page.url().split('/documents/')[1].split('?')[0];
+    const docAId = page.url().split('/documents/')[1].split(/[/?#]/)[0];
 
     // 2. Create Doc B
     await page.locator('[data-testid="filetree-new-doc-btn"]').click();
     await page.locator('[data-testid="filetree-modal-input"]').fill(docBName);
     await page.locator('[data-testid="filetree-modal-submit"]').click();
     await page.waitForURL((url) => url.pathname.includes('/documents/') && !url.pathname.includes(docAId));
-    const docBId = page.url().split('/documents/')[1].split('?')[0];
+    const docBId = page.url().split('/documents/')[1].split(/[/?#]/)[0];
 
     // Verify both tabs exist in TabBar
     const tabA = page.locator(`[data-testid="workspace-tab-${docAId}"]`);
@@ -417,14 +417,14 @@ test.describe('End-to-End User Journey Simulator', () => {
     await page.locator('[data-testid="filetree-modal-input"]').fill(docAName);
     await page.locator('[data-testid="filetree-modal-submit"]').click();
     await page.waitForURL(/\/documents\/.+/);
-    const docAId = page.url().split('/documents/')[1].split('?')[0];
+    const docAId = page.url().split('/documents/')[1].split(/[/?#]/)[0];
 
     // 2. Create Doc B
     await page.locator('[data-testid="filetree-new-doc-btn"]').click();
     await page.locator('[data-testid="filetree-modal-input"]').fill(docBName);
     await page.locator('[data-testid="filetree-modal-submit"]').click();
     await page.waitForURL((url) => url.pathname.includes('/documents/') && !url.pathname.includes(docAId));
-    const docBId = page.url().split('/documents/')[1].split('?')[0];
+    const docBId = page.url().split('/documents/')[1].split(/[/?#]/)[0];
 
     // Both tabs are open; Doc B is active
     const tabA = page.locator(`[data-testid="workspace-tab-${docAId}"]`);

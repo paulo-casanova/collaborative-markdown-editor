@@ -59,7 +59,10 @@ export const Header: React.FC = () => {
     }
   };
 
-  const isEditorMode = location.pathname.startsWith('/documents/');
+  const isEditorMode =
+    location.pathname.startsWith('/documents/') ||
+    location.pathname.startsWith('/doc/') ||
+    location.pathname.startsWith('/d/');
   const isReaderMode = location.pathname.startsWith('/docs/');
 
   const renderSyncBadge = (status: SyncStatus) => {

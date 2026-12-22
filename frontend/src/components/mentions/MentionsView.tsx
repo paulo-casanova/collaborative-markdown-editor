@@ -20,6 +20,7 @@ import {
   acknowledgeAllMentions,
 } from '../../api/mentions';
 import { useUIStore } from '../../stores/uiStore';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 function formatRelativeTime(dateStr: string): string {
   if (!dateStr) return '';
@@ -65,7 +66,7 @@ function renderSnippetWithHighlight(snippet: string) {
 export const MentionsView: React.FC = () => {
   const queryClient = useQueryClient();
   const { viewMode } = useUIStore();
-  const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
 
   const [statusFilter, setStatusFilter] = useState<'UNREAD' | 'ALL' | 'ACKNOWLEDGED'>('UNREAD');
   const [searchQuery, setSearchQuery] = useState('');
@@ -280,9 +281,12 @@ export const MentionsView: React.FC = () => {
         <div className="space-y-2.5">
           {filteredMentions.map((mention) => {
             const isUnread = mention.status === 'UNREAD';
-            const targetDocUrl = `${baseDocRoute}/${mention.document_id}${
-              mention.heading_anchor ? `#${mention.heading_anchor}` : ''
-            }`;
+            const targetDocUrl = buildDocumentUrl(
+              docMode,
+              mention.document_id,
+              getDocumentDisplayTitle(mention.document_title, mention.document_path),
+              mention.heading_anchor
+            );
 
             return (
               <div

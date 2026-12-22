@@ -25,9 +25,18 @@ import {
 } from '../utils/localCheckoutStorage';
 import { CheckinModal } from '../components/checkouts/CheckinModal';
 import { BinaryHistoryModal } from '../components/checkouts/BinaryHistoryModal';
+import { useUIStore } from '../stores/uiStore';
 
 export const CheckedOutPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const { setBreadcrumbs } = useUIStore();
+
+  useEffect(() => {
+    setBreadcrumbs([
+      { label: 'Workspaces', path: '/' },
+      { label: 'Checked Out', isCurrent: true },
+    ]);
+  }, [setBreadcrumbs]);
 
   const [activeCheckinTarget, setActiveCheckinTarget] = useState<{
     path: string;

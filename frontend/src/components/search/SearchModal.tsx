@@ -5,6 +5,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { searchDocuments } from '../../api/documents';
 import { SearchResult } from '../../types/document';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 /**
  * Computes case-insensitive [start, end) highlight ranges for partial path-segment
@@ -153,7 +154,13 @@ export const SearchModal: React.FC = () => {
       title: item.title || item.path,
     });
     const isReadMode = viewMode === 'read' || location.pathname.startsWith('/docs/');
-    navigate(`${isReadMode ? '/docs' : '/documents'}/${item.id}`);
+    navigate(
+      buildDocumentUrl(
+        isReadMode ? 'docs' : 'documents',
+        item.id,
+        getDocumentDisplayTitle(item.title, item.path)
+      )
+    );
   };
 
   // Helper to highlight search query terms in text

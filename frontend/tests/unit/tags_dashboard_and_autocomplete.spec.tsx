@@ -86,9 +86,9 @@ describe('TagsView & Tags Autocomplete', () => {
     expect(html).toContain('system-overview');
 
     // Verify action links
-    expect(html).toContain('href="/documents/doc-uuid-1"');
+    expect(html).toContain('href="/documents/doc-uuid-1/release-roadmap"');
     expect(html).toContain('href="/docs/doc-uuid-1"');
-    expect(html).toContain('href="/documents/doc-uuid-1#q4-milestones"');
+    expect(html).toContain('href="/documents/doc-uuid-1/release-roadmap#q4-milestones"');
   });
 
   it('renders empty state when no tags exist', () => {

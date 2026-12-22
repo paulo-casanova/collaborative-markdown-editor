@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   FileText,
@@ -39,6 +39,11 @@ import { BundleAssetsSidebar } from './BundleAssetsSidebar';
 import { AccessControlModal } from './AccessControlModal';
 import { DialogSidecar } from '../dialog/DialogSidecar';
 import { useDialogStore } from '../../stores/dialogStore';
+import {
+  buildDocumentUrl,
+  getDocumentDisplayTitle,
+  isPathnameForDocument,
+} from '../../utils/documentUrl';
 
 interface EditorPaneProps {
   documentId: string;
@@ -76,6 +81,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     (s) => s.documentSidebarStates?.[documentId]?.toc ?? DEFAULT_DOCUMENT_SIDEBAR_STATE.toc
   );
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
 
   const [isResizingOutline, setIsResizingOutline] = useState<boolean>(false);
@@ -682,11 +688,14 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     if (document?.id) {
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      navigator.clipboard?.writeText(`${origin}/documents/${document.id}${hash}`);
+      const displayTitle = getDocumentDisplayTitle(document.title, document.path);
+      navigator.clipboard?.writeText(
+        `${origin}${buildDocumentUrl('documents', document.id, displayTitle, hash)}`
+      );
       setCopiedPermalink(true);
       setTimeout(() => setCopiedPermalink(false), 2000);
     }
-  }, [document?.id]);
+  }, [document?.id, document?.title, document?.path]);
 
   const handleSelectInFileTree = useCallback(() => {
     if (document?.path || document?.id) {
@@ -829,6 +838,26 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
   }, [document?.id, document?.path, document?.title, document?.is_bundle, documentId, isPrimary, updateTabMetadata, setBreadcrumbs]);
 
+  // Canonicalize editor URLs to include a readable title slug (e.g. /documents/<id>/<title-slug>)
+  useEffect(() => {
+    if (!isPrimary || !document?.id) return;
+    if (!isPathnameForDocument(location.pathname, document.id)) return;
+    const displayTitle = getDocumentDisplayTitle(document.title, document.path);
+    const canonicalPathname = buildDocumentUrl('documents', document.id, displayTitle);
+    if (location.pathname !== canonicalPathname) {
+      navigate(`${canonicalPathname}${location.search}${location.hash}`, { replace: true });
+    }
+  }, [
+    isPrimary,
+    document?.id,
+    document?.title,
+    document?.path,
+    location.pathname,
+    location.search,
+    location.hash,
+    navigate,
+  ]);
+
   // Synchronize document-level number_headers metadata into active editor state
   useEffect(() => {
     if (document && document.id === documentId) {
@@ -927,8 +956,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             onClick={() => {
               closeTab(documentId);
               const nextActive = useWorkspaceStore.getState().activeTabId;
+              const nextTab = useWorkspaceStore
+                .getState()
+                .tabs.find((t) => t.id === nextActive);
               if (nextActive) {
-                navigate(`/documents/${nextActive}`);
+                navigate(buildDocumentUrl('documents', nextActive, nextTab?.title));
               } else {
                 navigate('/');
               }
@@ -1106,7 +1138,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             </button>
 
             <Link
-              to={`/docs/${document.id}`}
+              to={buildDocumentUrl('docs', document.id, getDocumentDisplayTitle(document.title, document.path))}
               onClick={() => {
                 syncDocReaderCache();
                 setViewMode('read');

@@ -178,8 +178,8 @@ Divider with spaced hyphens.
     await expect(editBtn).toBeVisible();
     await editBtn.click();
 
-    // 3. Verify URL navigates to /documents/:id
-    await expect(page).toHaveURL(`/documents/${docId}`);
+    // 3. Verify URL navigates to /documents/:id (with optional title slug)
+    await expect(page).toHaveURL(new RegExp(`/documents/${docId}(?:/[^/?#]+)?$`));
 
     // 4. Verify full editor mounts with ProseMirror
     await expect(page.locator('.ProseMirror')).toBeVisible();
@@ -314,7 +314,7 @@ Divider with spaced hyphens.
     const readerBtn = page.locator('[data-testid="switch-to-reader-btn"]');
     await expect(readerBtn).toBeVisible();
     await readerBtn.click();
-    await expect(page).toHaveURL(new RegExp(`/docs/${docId}$`));
+    await expect(page).toHaveURL(new RegExp(`/docs/${docId}(?:/[^/?#]+)?$`));
 
     // 6. Verify Reader width toggle expands between standard column and full pane width
     const widthToggle = page.locator('[data-testid="reader-width-toggle"]');
@@ -331,7 +331,7 @@ Divider with spaced hyphens.
     const docEntry = fileTree.getByText(docTitle);
     await expect(docEntry).toBeVisible();
     await docEntry.click();
-    await expect(page).toHaveURL(new RegExp(`/docs/${docId}$`));
+    await expect(page).toHaveURL(new RegExp(`/docs/${docId}(?:/[^/?#]+)?$`));
 
     // 8. Press Ctrl+W to close the active tab and verify navigation back to /
     await page.keyboard.press('Control+w');

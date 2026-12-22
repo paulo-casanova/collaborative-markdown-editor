@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useWorkspaceStore, WorkspaceTab } from '../../stores/workspaceStore';
 import { useUIStore } from '../../stores/uiStore';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 interface TabContextMenuState {
   x: number;
@@ -27,7 +28,7 @@ interface TabContextMenuState {
 export const TabBar: React.FC = () => {
   const navigate = useNavigate();
   const viewMode = useUIStore((s) => s.viewMode);
-  const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+  const docMode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
   const tabs = useWorkspaceStore((s) => s.tabs);
   const activeTabId = useWorkspaceStore((s) => s.activeTabId);
   const splitMode = useWorkspaceStore((s) => s.splitMode);
@@ -57,7 +58,7 @@ export const TabBar: React.FC = () => {
     if (tab.is_directory || tab.id.startsWith('dir:')) {
       navigate(`/documents/${tab.id}`);
     } else {
-      navigate(`${baseDocRoute}/${tab.id}`);
+      navigate(buildDocumentUrl(docMode, tab.id, getDocumentDisplayTitle(tab.title, tab.path)));
     }
   };
 
@@ -79,7 +80,10 @@ export const TabBar: React.FC = () => {
         if (nextActive.startsWith('dir:')) {
           navigate(`/documents/${nextActive}`);
         } else {
-          navigate(`${baseDocRoute}/${nextActive}`);
+          const nextTab = useWorkspaceStore.getState().tabs.find((t) => t.id === nextActive);
+          navigate(
+            buildDocumentUrl(docMode, nextActive, getDocumentDisplayTitle(nextTab?.title, nextTab?.path))
+          );
         }
       } else {
         navigate('/');
@@ -392,10 +396,15 @@ export const TabBar: React.FC = () => {
                 const origin = typeof window !== 'undefined' ? window.location.origin : '';
                 const isDir = contextMenu.tab.is_directory || contextMenu.tab.id.startsWith('dir:');
                 const hash = typeof window !== 'undefined' && contextMenu.tab.id === activeTabId ? window.location.hash : '';
-                const baseDocRoute = viewMode === 'read' ? '/docs' : '/documents';
+                const mode: 'docs' | 'documents' = viewMode === 'read' ? 'docs' : 'documents';
                 const link = isDir
                   ? `${origin}/documents/${contextMenu.tab.id}`
-                  : `${origin}${baseDocRoute}/${contextMenu.tab.id}${hash}`;
+                  : `${origin}${buildDocumentUrl(
+                      mode,
+                      contextMenu.tab.id,
+                      getDocumentDisplayTitle(contextMenu.tab.title, contextMenu.tab.path),
+                      hash
+                    )}`;
                 navigator.clipboard?.writeText(link);
                 setContextMenu(null);
               }}

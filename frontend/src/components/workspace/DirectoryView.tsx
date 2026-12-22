@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -46,20 +46,41 @@ import { CheckinModal } from '../checkouts/CheckinModal';
 import { BinaryHistoryModal } from '../checkouts/BinaryHistoryModal';
 import { DirectoryDashboard, DirectoryDashboardItem } from '../../types/document';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { useUIStore } from '../../stores/uiStore';
 import { AccessControlModal } from './AccessControlModal';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 interface DirectoryViewProps {
   path: string;
+  isPrimary?: boolean;
 }
 
 type SortField = 'name' | 'type' | 'owner' | 'updated_at' | 'metrics';
 type SortOrder = 'asc' | 'desc';
 
-export const DirectoryView: React.FC<DirectoryViewProps> = ({ path }) => {
+export const DirectoryView: React.FC<DirectoryViewProps> = ({ path, isPrimary = true }) => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { openTab, closeTab } = useWorkspaceStore();
+  const setBreadcrumbs = useUIStore((s) => s.setBreadcrumbs);
   const cleanPath = (path || '').replace(/^\/+/, '').replace(/\/+$/, '');
+
+  useEffect(() => {
+    if (!isPrimary) return;
+    const parts = cleanPath ? cleanPath.split('/').filter(Boolean) : [];
+    const crumbList =
+      parts.length === 0
+        ? [{ label: 'Workspaces', path: '/', isCurrent: true }]
+        : [
+            { label: 'Workspaces', path: '/' },
+            ...parts.slice(0, -1).map((part, idx) => ({
+              label: part,
+              path: `/documents/dir:${parts.slice(0, idx + 1).join('/')}`,
+            })),
+            { label: parts[parts.length - 1], isCurrent: true },
+          ];
+    setBreadcrumbs(crumbList);
+  }, [cleanPath, isPrimary, setBreadcrumbs]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('name');
@@ -157,7 +178,13 @@ export const DirectoryView: React.FC<DirectoryViewProps> = ({ path }) => {
         title: newDoc.title || newDoc.path,
         is_bundle: Boolean(newDoc.is_bundle && newDoc.path.endsWith('.bundle')),
       });
-      navigate(`/documents/${newDoc.id}`);
+      navigate(
+        buildDocumentUrl(
+          'documents',
+          newDoc.id,
+          getDocumentDisplayTitle(newDoc.title, newDoc.path)
+        )
+      );
     },
     onError: (err: any) => {
       alert(`Failed to create document: ${err?.message || 'Unknown error'}`);
@@ -288,7 +315,13 @@ export const DirectoryView: React.FC<DirectoryViewProps> = ({ path }) => {
       title: item.title || item.name,
       is_bundle: Boolean(item.is_bundle && item.path.endsWith('.bundle')),
     });
-    navigate(`/documents/${item.id}`);
+    navigate(
+      buildDocumentUrl(
+        'documents',
+        item.id,
+        getDocumentDisplayTitle(item.title, item.path || item.name)
+      )
+    );
   };
 
   const handleSort = (field: SortField) => {

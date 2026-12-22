@@ -47,6 +47,26 @@ describe('GoToPermalinkModal & parsePermalinkInput', () => {
       });
     });
 
+    it('ignores Stack Overflow-style title slug after UUID in editor and reader permalinks', () => {
+      const editorRes = parsePermalinkInput(
+        'https://cme.example.com/documents/7027d704-5d9c-4835-ab35-3b999cf3a568/old-stale-title#section-2'
+      );
+      expect(editorRes).toEqual({
+        documentId: '7027d704-5d9c-4835-ab35-3b999cf3a568',
+        mode: 'documents',
+        hash: '#section-2',
+      });
+
+      const readerRes = parsePermalinkInput(
+        '/docs/7027d704-5d9c-4835-ab35-3b999cf3a568/architecture-overview'
+      );
+      expect(readerRes).toEqual({
+        documentId: '7027d704-5d9c-4835-ab35-3b999cf3a568',
+        mode: 'docs',
+        hash: '',
+      });
+    });
+
     it('parses plain UUID string', () => {
       const res = parsePermalinkInput('7027d704-5d9c-4835-ab35-3b999cf3a568');
       expect(res).toEqual({

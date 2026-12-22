@@ -4,17 +4,24 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle } from 'lucide-react';
 import { fetchDocumentByPath, fetchDirectoryDashboard } from '../api/documents';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { useUIStore } from '../stores/uiStore';
 import { TabBar } from '../components/workspace/TabBar';
 import { EditorPane } from '../components/workspace/EditorPane';
 import { DirectoryView } from '../components/workspace/DirectoryView';
+import {
+  buildDocumentUrl,
+  extractEditorRouteId,
+  getDocumentDisplayTitle,
+} from '../utils/documentUrl';
 
 export const EditorPage: React.FC = () => {
   const params = useParams<{ id?: string; '*'?: string }>();
-  const id = params.id || params['*'];
+  const id = extractEditorRouteId(params.id, params['*']);
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const setBreadcrumbs = useUIStore((s) => s.setBreadcrumbs);
   const tabs = useWorkspaceStore((s) => s.tabs);
   const activeTabId = useWorkspaceStore((s) => s.activeTabId);
   const splitMode = useWorkspaceStore((s) => s.splitMode);
@@ -96,7 +103,8 @@ export const EditorPage: React.FC = () => {
         is_directory: isDir,
       });
       queryClient.invalidateQueries({ queryKey: ['workspace-tree'] });
-      navigate(`/documents/${docByPath.id}${hashPart}`, { replace: true });
+      const resolvedTitle = getDocumentDisplayTitle(docByPath.title, docByPath.path);
+      navigate(buildDocumentUrl('documents', docByPath.id, resolvedTitle, hashPart), { replace: true });
     }
   }, [isByPath, docByPath, openTab, queryClient, navigate, pathParam, location.hash]);
 
@@ -136,6 +144,12 @@ export const EditorPage: React.FC = () => {
   const storeActiveId = activeTabId && activeTabId !== 'by-path' ? activeTabId : null;
   const primaryDocId = routeDocId || storeActiveId || (validTabs.length > 0 ? validTabs[0].id : null);
 
+  useEffect(() => {
+    if (!isByPath && !primaryDocId) {
+      setBreadcrumbs([{ label: 'Workspaces', path: '/', isCurrent: true }]);
+    }
+  }, [isByPath, primaryDocId, setBreadcrumbs]);
+
   // Secondary pane respects secondaryTabId (including splitting the active tab into both panes)
   const validSecondaryId =
     secondaryTabId &&
@@ -155,7 +169,7 @@ export const EditorPage: React.FC = () => {
   ) => {
     if (docId.startsWith('dir:')) {
       const dirPath = docId.replace(/^dir:/, '');
-      return <DirectoryView path={dirPath} />;
+      return <DirectoryView path={dirPath} isPrimary={isPrimary} />;
     }
     return (
       <EditorPane

@@ -11,6 +11,7 @@ import {
   Tag as TagIcon,
 } from 'lucide-react';
 import { fetchTags, fetchTagDocuments } from '../../api/tags';
+import { buildDocumentUrl, getDocumentDisplayTitle } from '../../utils/documentUrl';
 
 function formatRelativeTime(dateStr: string): string {
   if (!dateStr) return '';
@@ -224,7 +225,7 @@ export const TagsView: React.FC<TagsViewProps> = ({ selectedTag: propSelectedTag
                       <div className="flex items-center gap-2">
                         <FileText className="w-4 h-4 text-cme-primary flex-shrink-0" />
                         <Link
-                          to={`/documents/${doc.id}`}
+                          to={buildDocumentUrl('documents', doc.id, getDocumentDisplayTitle(doc.title, doc.path))}
                           className="text-sm font-semibold text-cme-text-base hover:text-cme-primary hover:underline truncate"
                           title={doc.title}
                         >
@@ -251,7 +252,7 @@ export const TagsView: React.FC<TagsViewProps> = ({ selectedTag: propSelectedTag
                             return (
                               <Link
                                 key={oIdx}
-                                to={`/documents/${doc.id}#${occ.heading_anchor}`}
+                                to={buildDocumentUrl('documents', doc.id, getDocumentDisplayTitle(doc.title, doc.path), occ.heading_anchor)}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-cme-bg-subtle text-cme-text-muted hover:text-cme-primary hover:bg-cme-primary/10 transition-colors border border-cme-border-base"
                                 title={`Jump to section #${anchorText}`}
                               >
@@ -267,7 +268,7 @@ export const TagsView: React.FC<TagsViewProps> = ({ selectedTag: propSelectedTag
                     {/* Action buttons */}
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <Link
-                        to={`/docs/${doc.id}`}
+                        to={buildDocumentUrl('docs', doc.id, getDocumentDisplayTitle(doc.title, doc.path))}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-cme-border-base bg-cme-bg-base hover:bg-cme-bg-hover text-cme-text-base transition-colors"
                         data-testid="open-reader-btn"
                         title="View in Reader Mode"
@@ -277,7 +278,7 @@ export const TagsView: React.FC<TagsViewProps> = ({ selectedTag: propSelectedTag
                       </Link>
 
                       <Link
-                        to={`/documents/${doc.id}`}
+                        to={buildDocumentUrl('documents', doc.id, getDocumentDisplayTitle(doc.title, doc.path))}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cme-primary text-white hover:bg-cme-primary/90 transition-colors shadow-sm"
                         data-testid="open-editor-btn"
                         title="Open in Collaborative Editor"
